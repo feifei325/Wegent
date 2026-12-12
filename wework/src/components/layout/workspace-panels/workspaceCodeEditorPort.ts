@@ -60,7 +60,9 @@ export function createWorkspaceCodeEditorPort(path: string) {
       ? nativeSelection.getRangeAt(0).getBoundingClientRect()
       : null
     // Pierre can retain a range with no visible anchor while the editor is being rebound.
-    const text = editor && rect && rect.height > 0 ? selectedEditorText(editor) : null
+    // Match the document selection action without changing the raw text of a drag.
+    const text =
+      editor && rect && rect.height > 0 ? selectedEditorText(editor)?.trim() || null : null
     publishSelectedTextSelection(source, text, rect)
   }
   const reveal = () => {

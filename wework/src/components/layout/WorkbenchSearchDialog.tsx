@@ -102,13 +102,13 @@ function WorkbenchSearchDialogPanel({
         }
       >
         <Command query={query} filter={false} loop={false} onQueryChange={setQuery}>
-          <div className="group/search flex h-12 items-center gap-2.5 border-b border-border/50 px-3.5 keyboard:has-[input:focus-visible]:border-focus/70">
+          <div className="group/search flex h-12 items-center gap-2.5 border-b border-border/50 px-3.5">
             <Search className="h-4 w-4 shrink-0 text-text-muted group-focus-within/search:text-text-primary" />
             <CommandInput
               aria-label={t('workbench.search_conversations')}
               data-testid="workbench-search-input"
               placeholder={t('workbench.search_conversations')}
-              className="content-find-input h-full min-w-0 flex-1 border-0 bg-transparent px-0 text-sm text-text-primary placeholder:text-text-secondary"
+              className="-mx-1 h-8 min-w-0 flex-1 rounded-md border-0 bg-transparent px-1 text-sm text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
             />
             {loading && <Loader2 className="h-4 w-4 animate-spin text-text-muted" />}
             <ControlButton

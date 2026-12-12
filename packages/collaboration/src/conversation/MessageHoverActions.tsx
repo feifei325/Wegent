@@ -94,6 +94,7 @@ export function MessageHoverActions({
   const copyRequest = useRef(0)
   const [forking, setForking] = useState(false)
   const [observedVisible, setObservedVisible] = useState(visible)
+  const [focusWithin, setFocusWithin] = useState(false)
   const time = formatMessageTime(message.createdAt, t)
   const copyStatus = copyFeedback.status
   const copied = copyStatus === 'copied'
@@ -108,7 +109,7 @@ export function MessageHoverActions({
 
   if (observedVisible !== visible) {
     setObservedVisible(visible)
-    if (visible) {
+    if (visible && !focusWithin) {
       // Reopening invalidates pending feedback even if the hide transition was interrupted.
       setCopyFeedback(current => ({ status: 'idle', generation: current.generation + 1 }))
     }
@@ -251,6 +252,10 @@ export function MessageHoverActions({
   return (
     <div
       data-testid="message-hover-actions"
+      onFocus={() => setFocusWithin(true)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusWithin(false)
+      }}
       onTransitionEnd={handleActionsTransitionEnd}
       className={[
         'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100',

@@ -307,22 +307,21 @@ function ArchivedConversationsSettingsContent({
   const { t } = useTranslation('common')
   const [resource] = useState(() => createArchivedConversationsResource(api))
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-  const { items, loading } = snapshot
+  const { items, cloudStatus } = snapshot
+  const loading = snapshot.loading || cloudStatus === 'loading'
+  const cloudError = cloudStatus === 'failed' ? t('workbench.archived_cloud_refresh_failed') : null
   const [actionError, setError] = useState<string | null>(null)
   const loadMessage = snapshot.failure?.cause instanceof Error ? snapshot.failure.cause.message : ''
-  const loadError =
-    snapshot.failure?.source === 'cloud'
-      ? t('workbench.archived_cloud_refresh_failed')
-      : snapshot.failure
-        ? loadMessage
-          ? t(
-              'workbench.archived_conversations_load_failed_detail',
-              '加载已归档任务失败：{{message}}',
-              { message: loadMessage }
-            )
-          : t('workbench.archived_conversations_load_failed', '加载已归档任务失败')
-        : null
-  const error = actionError ?? loadError
+  const loadError = snapshot.failure
+    ? loadMessage
+      ? t(
+          'workbench.archived_conversations_load_failed_detail',
+          '加载已归档任务失败：{{message}}',
+          { message: loadMessage }
+        )
+      : t('workbench.archived_conversations_load_failed', '加载已归档任务失败')
+    : null
+  const error = actionError ?? loadError ?? cloudError
   const [search, setSearch] = useState('')
   const [source, setSource] = useState<ArchivedSourceFilter>('all')
   const [sort, setSort] = useState<ArchivedSortFilter>('updated')
@@ -348,10 +347,12 @@ function ArchivedConversationsSettingsContent({
     })
   }, [items, search, source])
 
-  const projectGroups = useMemo(() => {
+  const { projectGroups, cloudProjects } = useMemo(() => {
     const groups = new Map<string, { key: string; name: string; count: number }>()
+    const cloudProjects = new Set<string>()
     items.forEach(item => {
       const key = itemProjectKey(item)
+      if (item.source === 'cloud') cloudProjects.add(key)
       const existing = groups.get(key)
       if (existing) {
         existing.count += 1
@@ -363,7 +364,10 @@ function ArchivedConversationsSettingsContent({
         count: 1,
       })
     })
-    return [...groups.values()].sort((left, right) => left.name.localeCompare(right.name))
+    const projectGroups = [...groups.values()].sort((left, right) =>
+      left.name.localeCompare(right.name)
+    )
+    return { projectGroups, cloudProjects }
   }, [items, t])
 
   const visibleItems = useMemo(() => {
@@ -481,6 +485,7 @@ function ArchivedConversationsSettingsContent({
 
     if (pendingDelete.type !== 'single') {
       let deleteItems = pendingDelete.items
+      const sources = new Set(deleteItems.map(item => item.source))
       const targetKeys = new Set(deleteItems.map(itemAddressKey))
       setPendingDelete(null)
       setArchivedBulkDeleteProgress({ completed: 0, total: deleteItems.length, running: true })
@@ -538,7 +543,7 @@ function ArchivedConversationsSettingsContent({
             })
           }
 
-          const verified = await resource.fetchAll()
+          const verified = await resource.fetchForDeletion(sources)
           const refreshedItems = verified.items
           const remainingItems = refreshedItems.filter(
             item => !hasArchivedBulkDeletedKey(itemAddressKey(item))
@@ -643,7 +648,8 @@ function ArchivedConversationsSettingsContent({
 
   const handleBulkDelete = () => {
     const current = resource.getSnapshot()
-    if (current.loading || current.failure || current.items.length === 0) return
+    if (current.loading || current.failure || current.cloudStatus || current.items.length === 0)
+      return
     setOperationError(null)
     setPendingDelete({ type: 'all', items: current.items })
   }
@@ -652,6 +658,7 @@ function ArchivedConversationsSettingsContent({
     const current = resource.getSnapshot()
     if (current.loading || current.failure) return
     const projectItems = current.items.filter(item => itemProjectKey(item) === group.key)
+    if (current.cloudStatus && projectItems.some(item => item.source === 'cloud')) return
     if (projectItems.length === 0) return
     setOperationError(null)
     setPendingDelete({ type: 'project', projectName: group.name, items: projectItems })
@@ -686,7 +693,7 @@ function ArchivedConversationsSettingsContent({
               type="button"
               data-testid="archived-bulk-delete-button"
               onClick={handleBulkDelete}
-              disabled={bulkDeleteRunning || loading || !!snapshot.failure}
+              disabled={bulkDeleteRunning || loading || !!snapshot.failure || !!cloudError}
               className="flex h-8 items-center gap-1.5 rounded-md bg-destructive/10 px-2.5 text-sm text-destructive hover:bg-destructive/15 disabled:cursor-not-allowed disabled:opacity-45 max-md:h-11 wework:bg-red-500/10 wework:text-red-500 wework:hover:bg-red-500/15"
             >
               {bulkDeleteRunning ? (
@@ -788,15 +795,18 @@ function ArchivedConversationsSettingsContent({
 
       {error && (visibleItems.length > 0 || loading) && errorIndicator}
       {loading && visibleItems.length > 0 && loadingIndicator}
-      {loadError && (
+      {(loadError || cloudError) && (
         <ControlButton
           variant="unstyled"
           type="button"
           data-testid="archived-retry"
-          onClick={() => void resource.reload()}
+          disabled={snapshot.loading}
+          onClick={() => {
+            if (!resource.getSnapshot().loading) void resource.reload()
+          }}
           className="mt-2 min-h-11 rounded-md border border-border px-3 text-sm md:min-h-8"
         >
-          {t('common.retry')}
+          {t('workbench.retry')}
         </ControlButton>
       )}
       <div className="mt-3">
@@ -818,7 +828,9 @@ function ArchivedConversationsSettingsContent({
             groups={groupedItems}
             showHeaders={projectKey === 'all'}
             busyKey={busyKey}
-            allowProjectDelete={!loading && !snapshot.failure}
+            canDeleteProject={key =>
+              !snapshot.loading && !snapshot.failure && (!cloudStatus || !cloudProjects.has(key))
+            }
             onDelete={handleDelete}
             onDeleteProject={handleProjectDelete}
             onUnarchive={item => void handleUnarchive(item)}

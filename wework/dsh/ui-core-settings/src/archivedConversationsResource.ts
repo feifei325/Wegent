@@ -1,4 +1,5 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import type { ArchiveReadResult } from '@/api/runtimeWork'
 import { createRuntimeWorkRefreshQueue } from '@/features/workbench/workbenchDataRefreshHelpers'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { ArchivedConversationItem } from '@/types/api'
@@ -14,7 +15,8 @@ import {
 interface ArchivedSnapshot {
   items: ArchivedConversationItem[]
   loading: boolean
-  failure: { cause: unknown; source?: 'cloud' } | null
+  failure: { cause: unknown } | null
+  cloudStatus?: ArchiveReadResult['cloudStatus']
 }
 
 /** Keep independent archive sources visible while the page owns its reads and cleanup subscriptions. */
@@ -41,24 +43,23 @@ export function createArchivedConversationsResource(
     }
     listeners.forEach(listener => listener())
   }
-  let refreshOnOpen = true
+  let forceCloudRefresh = true
   let needsHarnessRead = true
   let runtimeRefresh: ReturnType<typeof createRuntimeWorkRefreshQueue> | undefined
   const readHarness = async () =>
     (await listArchivedLocalHarnessSessions()).map(localHarnessArchivedItem)
-  const query = createAsyncResource('settings/archived-conversations', async signal => {
+  const loadSnapshot = async (signal: AbortSignal): Promise<ArchivedSnapshot> => {
     let failure: ArchivedSnapshot['failure'] = null
-    let loading = false
-    const forceRefresh = refreshOnOpen
-    refreshOnOpen = false
+    let cloudStatus = state.cloudStatus
+    const forceRefresh = forceCloudRefresh
+    forceCloudRefresh = false
     await Promise.allSettled([
       (async () => {
         try {
           const response = await api.listArchivedConversations({}, { forceRefresh })
           if (signal.aborted) return
           runtimeItems = response.items
-          loading = response.cloudStatus === 'loading'
-          if (response.cloudStatus === 'failed') failure = { cause: null, source: 'cloud' }
+          cloudStatus = response.cloudStatus
         } catch (cause) {
           if (signal.aborted) return
           failure = { cause }
@@ -79,10 +80,11 @@ export function createArchivedConversationsResource(
         if (!signal.aborted) publish({ items: [...runtimeItems, ...harnessItems], failure })
       })(),
     ])
-    return { items: [...runtimeItems, ...harnessItems], failure, loading }
-  })
+    return { items: [...runtimeItems, ...harnessItems], failure, loading: false, cloudStatus }
+  }
+  const query = createAsyncResource('settings/archived-conversations', loadSnapshot)
   const reload = () => {
-    if (state.failure?.source === 'cloud') refreshOnOpen = true
+    if (state.cloudStatus === 'failed') forceCloudRefresh = true
     needsHarnessRead = true
     return query.reload()
   }
@@ -132,14 +134,21 @@ export function createArchivedConversationsResource(
       hidden.add(itemAddressKey(item))
       publish({})
     },
-    async fetchAll() {
+    async fetchForDeletion(sources: ReadonlySet<ArchivedConversationItem['source']>) {
       const startedVersion = version
-      // Bulk deletion verification needs an authoritative list, not a refreshing snapshot.
+      const local = sources.has('local')
+      const cloud = sources.has('cloud')
+      // Verify only the affected sources, keeping unrelated snapshots and their status.
       const [response, harness] = await Promise.all([
-        api.listArchivedConversations({}, { awaitCloud: true }),
-        readHarness(),
+        local && cloud
+          ? api.listArchivedConversations({}, { awaitCloud: true })
+          : api.listArchivedConversations({ source: local ? 'local' : 'cloud' }),
+        local ? readHarness() : harnessItems,
       ])
-      const runtime = response.items
+      const runtime =
+        local && cloud
+          ? response.items
+          : [...response.items, ...runtimeItems.filter(item => !sources.has(item.source))]
       return { runtime, harness, items: [...runtime, ...harness], version: startedVersion }
     },
     applyVerifiedItems(
@@ -150,12 +159,18 @@ export function createArchivedConversationsResource(
         version: number
       }
     ) {
-      if (!listeners.size || verified.version !== version) return
+      // Updating the query aborts an active read. Its result will already exclude deleted keys.
+      if (!listeners.size || verified.version !== version || state.loading) return
       version += 1
       const retained = new Set(items.map(itemAddressKey))
       runtimeItems = verified.runtime.filter(item => retained.has(itemAddressKey(item)))
       harnessItems = verified.harness.filter(item => retained.has(itemAddressKey(item)))
-      query.update(() => ({ items, failure: null, loading: false }))
+      query.update(() => ({
+        items,
+        failure: state.failure,
+        loading: false,
+        cloudStatus: state.cloudStatus,
+      }))
     },
   }
 }

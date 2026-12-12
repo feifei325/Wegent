@@ -88,11 +88,41 @@ test('keeps cloud and local rows through a failed refresh and retries without a 
   expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
   expect(screen.getByTestId('archived-bulk-delete-button')).toBeDisabled()
   expect(load).toHaveBeenCalledTimes(2)
+  const localRead = Promise.withResolvers<typeof local>()
+  current.list.mockImplementationOnce(async (_, options) =>
+    cache.read('all', await localRead.promise, load, options)
+  )
+  const previousReads = current.list.mock.calls.length
   fireEvent.click(retry)
+  fireEvent.click(retry)
+  expect(current.list).toHaveBeenCalledTimes(previousReads + 1)
+  await act(async () => localRead.resolve(local))
   await screen.findByText('Archived conversation 3')
   expect(screen.queryByText('Archived conversation 2')).not.toBeInTheDocument()
   expect(screen.queryByTestId('archived-error')).not.toBeInTheDocument()
   expect(load).toHaveBeenCalledTimes(3)
+})
+
+test('verifies a local project deletion during a cloud outage without losing cloud rows', async () => {
+  const current = source()
+  const remote = archivedItemAt(2, { source: 'cloud', deviceId: 'remote', projectName: 'remote' })
+  current.list.mockResolvedValueOnce({ items: [archivedItem, remote], cloudStatus: 'failed' })
+  current.list.mockImplementation(async request => {
+    if (request.source !== 'local') throw new Error('Cloud unavailable')
+    return { items: [] }
+  })
+  current.bulk.mockResolvedValueOnce({ results: [{ taskId: archivedItem.taskId, deleted: true }] })
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByTestId('archived-retry')
+  expect(screen.getByTestId('archived-bulk-delete-button')).toBeDisabled()
+  fireEvent.click(screen.getByTestId('archived-project-actions-weekly-mail'))
+  fireEvent.click(await screen.findByTestId('archived-delete-project-weekly-mail'))
+  fireEvent.click(screen.getByTestId('archived-project-delete-confirm-dialog-confirm-button'))
+  await waitFor(() => expect(getArchivedBulkDeleteProgress()?.running).toBe(false))
+  expect(screen.queryByTestId('archived-operation-error')).not.toBeInTheDocument()
+  expect(screen.queryByText('Greet user')).not.toBeInTheDocument()
+  expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
+  expect(screen.getByTestId('archived-retry')).toBeInTheDocument()
 })
 
 test('closes an old delete confirmation and hides old records when the API owner changes', async () => {

@@ -134,6 +134,35 @@ test('keeps cached data on an all-source refresh failure rather than publishing 
   expect(result.current.failure).not.toBeNull()
 })
 
+test('a single retry refreshes cloud and harness after both reads fail', async () => {
+  const { list, resource, result } = setup()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  const delayed = Promise.withResolvers<LocalHarnessSessionDescriptor[]>()
+  harness.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce([session])
+  const cloud = archivedItemAt(2, { source: 'cloud' })
+  list.mockImplementation(async (_, options) =>
+    options?.forceRefresh
+      ? { items: [archivedItem, cloud] }
+      : { items: [archivedItem], cloudStatus: 'failed' }
+  )
+  await act(async () => {
+    const loading = resource.reload()
+    await Promise.resolve()
+    delayed.reject(new Error('Harness unavailable'))
+    await loading
+  })
+  expect(result.current.failure?.cause).toBeInstanceOf(Error)
+  expect(result.current.cloudStatus).toBe('failed')
+  await act(async () => resource.reload())
+  expect(result.current.items.map(item => item.taskId)).toEqual([
+    archivedItem.taskId,
+    cloud.taskId,
+    session.session_id,
+  ])
+  expect(result.current.failure).toBeNull()
+  expect(result.current.cloudStatus).toBeUndefined()
+})
+
 test('ignores a superseded load before it can change source caches', async () => {
   const { resource, result, list } = setup()
   await waitFor(() => expect(result.current.loading).toBe(false))
@@ -178,7 +207,7 @@ test('does not let an older verification snapshot overwrite a newer list refresh
   await waitFor(() => expect(result.current.loading).toBe(false))
   const old = deferred<{ items: (typeof archivedItem)[] }>()
   list.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ items: [archivedItemAt(2)] })
-  const verified = resource.fetchAll()
+  const verified = resource.fetchForDeletion(new Set(['local']))
   await act(async () => resource.reload())
   await act(async () => {
     old.resolve({ items: [archivedItem] })
@@ -186,6 +215,27 @@ test('does not let an older verification snapshot overwrite a newer list refresh
     resource.applyVerifiedItems(snapshot.items, snapshot)
   })
   expect(result.current.items).toEqual([archivedItemAt(2)])
+})
+
+test('local delete verification does not cancel a pending cloud refresh', async () => {
+  const { resource, result, list } = setup()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  list.mockResolvedValueOnce({ items: [archivedItem], cloudStatus: 'loading' })
+  await act(async () => resource.refreshRuntime())
+  const merged = deferred<{ items: (typeof archivedItem)[] }>()
+  const remote = archivedItemAt(2, { source: 'cloud' })
+  list.mockReturnValueOnce(merged.promise).mockResolvedValueOnce({ items: [] })
+  await act(async () => {
+    const refresh = resource.refreshRuntime()
+    await Promise.resolve()
+    notifyArchivedBulkDeleteDeleted(new Set([itemAddressKey(archivedItem)]))
+    const local = await resource.fetchForDeletion(new Set(['local']))
+    resource.applyVerifiedItems(local.items, local)
+    merged.resolve({ items: [archivedItem, remote] })
+    await refresh
+  })
+  expect(result.current.items).toEqual([remote])
+  expect(result.current.cloudStatus).toBeUndefined()
 })
 
 test('detaches cleanup subscriptions when the last reader closes', async () => {

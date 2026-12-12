@@ -58,7 +58,6 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
 
     async verify(control) {
       await externalBrowser.start()
-      await verifySidebarAuthorization(control, uiTimeoutMs)
       // Extra loopback addresses exercise HTTP hosts outside the Connector
       // allowlist while keeping both real service proxies local to the runner.
       const origin = await control.command('getLocationOrigin', 'body')
@@ -100,6 +99,9 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
         'The HTTP cloud connection did not verify its authenticated user'
       )
       await disconnectDesktopCloud(control)
+      // The shared cloud runner seeds a signed-in account before the scenario starts.
+      await control.command('clickWhenEnabled', testId('settings-back-button'))
+      await verifySidebarAuthorization(control, uiTimeoutMs)
     },
 
     diagnostics() {

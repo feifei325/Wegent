@@ -8,7 +8,7 @@ import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { CodeCommentContext } from '@/types/workspace-files'
-import { Virtualizer } from '@pierre/diffs/react'
+import { useWorkerPool, Virtualizer } from '@pierre/diffs/react'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -29,7 +29,7 @@ import {
   WrapText,
 } from 'lucide-react'
 import type { CSSProperties, RefObject } from 'react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FileChangesPatchDiff } from './FileChangesPatchDiff'
 import { DiffCommentComposer, ReviewPatchActionButton } from './fileChangesReviewInteractions'
 import { ReviewFileTree } from './FileChangesReviewTree'
@@ -150,31 +150,15 @@ export function FileChangesReviewPanel({
   const selectedIndex = selectedPathIndex >= 0 ? selectedPathIndex : defaultSelectedIndex
   const selectedSection = sections[selectedIndex] ?? sections[0]
 
-  const scrollToSection = useCallback((section: DiffFileSection, behavior: ScrollBehavior) => {
-    const container = diffLinesRef.current
-    const target = Array.from(
-      container?.querySelectorAll<HTMLElement>('[data-review-path]') ?? []
-    ).find(element => element.dataset.reviewPath === section.path)
-    target?.scrollIntoView({ behavior, block: 'start' })
-  }, [])
-
   const selectSection = useCallback(
     (index: number) => {
       const section = sections[index]
       if (!section) return
       setSelection({ request: focusRequest, path: section.path })
       setHunksCollapsed(false)
-      requestAnimationFrame(() => scrollToSection(section, 'smooth'))
     },
-    [focusRequest, scrollToSection, sections]
+    [focusRequest, sections]
   )
-
-  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusRequest, {
-    enabled: focusSectionIndex >= 0 && selectedPathIndex < 0,
-    block: 'start',
-    behavior: 'instant',
-    animationFrame: true,
-  })
 
   const applyPatch = useCallback(
     async (action: GitPatchAction, patch: string, operationKey: string) => {
@@ -308,6 +292,14 @@ export function FileChangesReviewPanel({
                   themeType={themeType}
                 />
               )}
+              {selectedSection && (selectedPathIndex >= 0 || focusSectionIndex >= 0) && (
+                <ReviewSectionScroll
+                  target={diffLinesRef}
+                  path={selectedSection.path}
+                  request={selectedPathIndex >= 0 ? selection : focusRequest}
+                  behavior={selectedPathIndex >= 0 ? 'smooth' : 'instant'}
+                />
+              )}
               {sections.length > 0 && (
                 <ReviewFileTree
                   visible={fileTreeVisible}
@@ -349,6 +341,35 @@ export function FileChangesReviewPanel({
       </div>{' '}
     </PierreCodeProvider>
   )
+}
+
+function ReviewSectionScroll({
+  target,
+  path,
+  request,
+  behavior,
+}: {
+  target: RefObject<HTMLDivElement | null>
+  path: string
+  request: unknown
+  behavior: ScrollBehavior
+}) {
+  // On a cold open Pierre renders only the headers until the worker pool is ready.
+  const pool = useWorkerPool()
+  const ready = useSyncExternalStore(
+    notify =>
+      pool?.isWorkingPool() && !pool.isInitialized()
+        ? pool.subscribeToStatChanges(notify)
+        : () => {},
+    () => !pool?.isWorkingPool() || pool.isInitialized()
+  )
+  useScrollRequest(target, `[data-review-path="${CSS.escape(path)}"]`, request, {
+    enabled: ready,
+    block: 'start',
+    behavior,
+    animationFrame: true,
+  })
+  return null
 }
 
 const toolbarButtonClass =

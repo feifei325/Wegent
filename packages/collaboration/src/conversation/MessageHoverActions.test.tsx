@@ -87,11 +87,14 @@ it('keeps keyboard copy feedback through focus fade-in and resets it when focus 
   try {
     act(() => root.render(<MessageHoverActions message={message} align="left" visible={false} />))
     const button = node.querySelector<HTMLButtonElement>('[data-testid="copy-message-button"]')!
-    button.focus()
+    act(() => button.focus())
     await act(async () => button.click())
     act(() => finishTransition(node))
     expect(button.getAttribute('aria-label')).toBe('message_actions.copied')
-    button.blur()
+    act(() => root.render(<MessageHoverActions message={message} align="left" visible />))
+    expect(button.getAttribute('aria-label')).toBe('message_actions.copied')
+    act(() => root.render(<MessageHoverActions message={message} align="left" visible={false} />))
+    act(() => button.blur())
     act(() => finishTransition(node))
     expect(button.getAttribute('aria-label')).toBe('message_actions.copy_message')
   } finally {

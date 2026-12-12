@@ -48,7 +48,7 @@ interface ArchivedConversationsFiltersProps {
 }
 
 interface ArchivedConversationGroupsProps {
-  allowProjectDelete?: boolean
+  canDeleteProject: (key: string) => boolean
   groups: ArchivedProjectGroup[]
   showHeaders: boolean
   busyKey: string | null
@@ -286,7 +286,7 @@ export function ArchivedConversationsFilters({
 }
 
 export function ArchivedConversationGroups({
-  allowProjectDelete = true,
+  canDeleteProject,
   groups,
   showHeaders,
   busyKey,
@@ -323,7 +323,7 @@ export function ArchivedConversationGroups({
                       label: t('workbench.archived_delete_project', '删除此项目中的全部任务'),
                       icon: Trash2,
                       danger: true,
-                      disabled: busyKey !== null || !allowProjectDelete,
+                      disabled: busyKey !== null || !canDeleteProject(group.key),
                       testId: `archived-delete-project-${sanitizeTestId(group.key)}`,
                       onSelect: () => onDeleteProject(group),
                     },
