@@ -102,7 +102,7 @@ function WorkbenchSearchDialogPanel({
         }
       >
         <Command query={query} filter={false} loop={false} onQueryChange={setQuery}>
-          <div className="group/search flex h-12 items-center gap-2.5 border-b border-border/70 px-3.5 focus-within:border-text-secondary/50 keyboard:has-[input:focus-visible]:border-focus keyboard:has-[input:focus-visible]:shadow-[inset_0_-1px_0_rgb(var(--color-focus))]">
+          <div className="group/search flex h-12 items-center gap-2.5 border-b border-border/50 px-3.5 keyboard:has-[input:focus-visible]:border-focus/70">
             <Search className="h-4 w-4 shrink-0 text-text-muted group-focus-within/search:text-text-primary" />
             <CommandInput
               aria-label={t('workbench.search_conversations')}
@@ -124,7 +124,7 @@ function WorkbenchSearchDialogPanel({
           </div>
 
           <CommandList
-            className="max-h-[min(420px,calc(75vh-6rem))] overflow-y-auto px-1.5 py-1.5"
+            className="max-h-[min(420px,calc(75vh-6rem))] overflow-y-auto border-border/50 p-1.5 empty:hidden md:border-b"
             aria-label={t('workbench.chats')}
           >
             {items.length > 0 && (
@@ -169,7 +169,7 @@ function WorkbenchSearchDialogPanel({
               </div>
             )}
           </CommandList>
-          <div className="hidden items-center gap-4 border-t border-border/70 px-4 py-2 text-xs text-text-secondary md:flex">
+          <div className="hidden items-center gap-4 px-4 py-2 text-xs text-text-secondary md:flex">
             {items.length > 0 && (
               <>
                 <span>

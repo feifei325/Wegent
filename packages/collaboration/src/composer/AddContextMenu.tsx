@@ -50,19 +50,6 @@ export function AddContextMenu({
       </span>
     </span>
   )
-  const drawing: ActionMenuItem[] = onDraw
-    ? [
-        {
-          testId: 'draw-attachment-button',
-          label: describe(
-            t('workbench.drawing.title', '绘图'),
-            t('workbench.drawing.description', '绘制草图')
-          ),
-          icon: PencilLine,
-          onSelect: onDraw,
-        },
-      ]
-    : []
   const items: ActionMenuItem[] = [
     ...(showAttachmentActions
       ? [
@@ -74,7 +61,6 @@ export function AddContextMenu({
           },
         ]
       : []),
-    ...(showCommandHints ? drawing : []),
     ...(onSetPlanMode
       ? [
           {
@@ -128,7 +114,19 @@ export function AddContextMenu({
           },
         ]
       : []),
-    ...(showCommandHints ? [] : drawing),
+    ...(onDraw
+      ? [
+          {
+            testId: 'draw-attachment-button',
+            label: describe(
+              t('workbench.drawing.title', '绘图'),
+              t('workbench.drawing.description', '绘制草图')
+            ),
+            icon: PencilLine,
+            onSelect: onDraw,
+          },
+        ]
+      : []),
   ]
   return (
     <div className="relative">
