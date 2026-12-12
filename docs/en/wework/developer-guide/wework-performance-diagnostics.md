@@ -78,7 +78,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
-On disposable GitHub-hosted macOS runners, the performance job disables Spotlight indexing on the startup volume before checkout so indexing source files and build outputs does not compete for CPU. Self-hosted runners and local runs keep their indexing settings.
+On disposable GitHub-hosted macOS runners, the performance job disables Spotlight indexing before checkout on both the System volume and the Data volume that holds source files and build outputs. This reduces CPU contention. The step logs the mounts for the workspace and temporary directory and the indexing status of both volumes before and after the change. Self-hosted runners and local runs keep their indexing settings.
 
 After idle sampling, the check waits for host CPU utilization to reach 75% or less before sending the single task. Each workload runs once. If no qualifying sample arrives within the UI step timeout, the check fails. `renderer-threshold-measurements.json` retains completed idle measurements and records the valid sample count, minimum utilization, and cumulative CPU times in `hostCpuFailure`. GitHub Actions also takes one snapshot of the top CPU consumers after failure, excluding command arguments.
 
