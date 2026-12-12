@@ -4,20 +4,6 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 
-// Only inspect the disposable runner after a failure. ucomm excludes paths and arguments.
-export async function readRunnerCpuLeaders() {
-  if (process.env.GITHUB_ACTIONS !== 'true') return
-  try {
-    const { stdout } = await run('ps', ['-Ar', '-o', 'pid,ppid,pcpu,ucomm'], {
-      timeout: 2000,
-      maxBuffer: 256 * 1024,
-    })
-    return stdout.trimEnd().split('\n', 11)
-  } catch (error) {
-    return { unavailable: error.code ?? error.name }
-  }
-}
-
 export function parseCpuCounters(stdout, rendererPids, executorPid) {
   const remaining = new Set([...rendererPids, executorPid])
   assert.equal(remaining.size, rendererPids.length + 1, 'Measured PIDs must be distinct')

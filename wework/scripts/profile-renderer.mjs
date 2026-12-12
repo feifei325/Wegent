@@ -6,7 +6,6 @@ import { availableParallelism, freemem, loadavg } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cpuLoadRatioBetween, cpuTimeSample } from '../electron/src/host/system-cpu.ts'
 import {
   handleModelMaintenanceRequest,
   readRawRequestBody,
@@ -62,7 +61,6 @@ import {
   cpuPercent,
   cpuSnapshot,
   peakTenSecondCpuWindow,
-  readRunnerCpuLeaders,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -1640,9 +1638,6 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let idleCpuWindow
-      let idleStartMetrics
-      let idleEndMetrics
-      let hostCpuFailure
       let idleCaretComparison
       const concurrentCpuSamples = { foreground: [], pending: [] }
       let componentRenderCaptureStarted = false
@@ -1856,8 +1851,9 @@ export function createDesktopScenario({
           idleAnimations = { before: await readAnimations(), after: null }
         await idleGcTrace?.start()
         let idleStart
+        let idleStartMetrics
         let idleEnd
-        let hostCpuAfterIdle
+        let idleEndMetrics
         try {
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
@@ -1870,7 +1866,6 @@ export function createDesktopScenario({
           idleCpuWindow = { start: idleStart, end: idleEnd }
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
-          if (enforceBudgets) hostCpuAfterIdle = cpuTimeSample()
           if ((capture && threadTiming) || enforceBudgets) {
             idleAnimations ??= { before: null, after: null }
             idleAnimations.after = await readAnimations()
@@ -1991,41 +1986,6 @@ export function createDesktopScenario({
           )
           if (!(await rendererNativeSample.ready))
             console.warn('[renderer-profile] Renderer native sample was not ready')
-        }
-        // Trace export and other host work can saturate the runner. Check actual
-        // CPU availability before sending, never discard or repeat a measured turn.
-        if (hostCpuAfterIdle) {
-          const initial = hostCpuAfterIdle
-          let samples = 0
-          let minimumBusy = null
-          const pressure = await waitForValue(
-            () => {
-              const now = cpuTimeSample()
-              const busy =
-                now.total > hostCpuAfterIdle.total
-                  ? cpuLoadRatioBetween(hostCpuAfterIdle, now)
-                  : null
-              if (busy !== null) {
-                samples++
-                minimumBusy = Math.min(minimumBusy ?? busy, busy)
-              }
-              hostCpuAfterIdle = now
-              return { busy }
-            },
-            ({ busy }) => busy !== null && busy <= 0.75,
-            'Renderer turn requires available host CPU after the idle trace',
-            uiTimeoutMs
-          ).catch(async error => {
-            hostCpuFailure = {
-              samples,
-              minimumBusy,
-              idleMs: hostCpuAfterIdle.idle - initial.idle,
-              totalMs: hostCpuAfterIdle.total - initial.total,
-              processes: await readRunnerCpuLeaders(),
-            }
-            throw error
-          })
-          console.log('[renderer-profile] Host CPU before turn', pressure)
         }
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
@@ -2378,10 +2338,6 @@ export function createDesktopScenario({
           if (enforceBudgets && verificationFailed && !reportWritten) {
             await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
               incomplete: true,
-              idleCpuWindow,
-              idleStartMetrics,
-              idleEndMetrics,
-              hostCpuFailure,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               concurrentTrace: concurrentTrace?.result,

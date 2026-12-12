@@ -726,11 +726,7 @@ export function createWorkbenchPaneSessionSource(
       if (readScopeChanged) {
         const targetContext = bind()
         if (targetContext.frame.runtimeTaskLoadTarget) {
-          hydrateRuntimePaneTranscript(targetContext, readerController.signal, page => {
-            // A cursor and its range must reach subscribers in the same snapshot.
-            state = { ...state, ...page }
-            publish()
-          })
+          hydrateRuntimePaneTranscript(targetContext, readerController.signal)
         } else {
           live.loadedRuntimeTranscriptKey = null
           state = {
