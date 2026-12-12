@@ -1,6 +1,27 @@
 import { expect, it } from 'vitest'
-import { createComposerDocument } from './composerProseMirrorModel'
+import { createComposerDocument, serializeComposerDocument } from './composerProseMirrorModel'
 import { composerMarkdownText } from './composerMarkdownParser'
+
+it.each([
+  '    if ready:\n        run()  ',
+  '\tif ready:\n\t\trun()\n',
+  '    url = "https://github.com/wecode-ai/Wegent/pull/5305"',
+  '    run()  \n\nExplain this snippet',
+])(
+  'round-trips indented snippets without adding Markdown fences: %j',
+  value => {
+    const document = createComposerDocument(value)
+    expect(serializeComposerDocument(document)).toBe(value)
+    expect(document.firstChild?.type.name).toBe('code_block')
+  }
+)
+
+it('keeps explicitly fenced code as a Markdown block', () => {
+  const value = '```py\n    run()\n```'
+  const document = createComposerDocument(value)
+  expect(document.firstChild?.type.name).toBe('code_block')
+  expect(serializeComposerDocument(document)).toBe(value)
+})
 
 it.each([
   ['# 客户反馈处理流程\n\n本周需要整理反馈。\n\n## 验收结果\n- 保留草稿', '客户反馈处理流程'],

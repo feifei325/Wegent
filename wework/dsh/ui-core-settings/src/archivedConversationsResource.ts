@@ -62,6 +62,7 @@ export function createArchivedConversationsResource(
           cloudStatus = response.cloudStatus
         } catch (cause) {
           if (signal.aborted) return
+          if (cloudStatus === 'loading') cloudStatus = undefined
           failure = { cause }
         }
         if (!signal.aborted) publish({ items: [...runtimeItems, ...harnessItems], failure })

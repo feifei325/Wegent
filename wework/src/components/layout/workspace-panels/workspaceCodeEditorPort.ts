@@ -5,7 +5,7 @@ import { publishSelectedTextSelection, writeSelectedTextDragData } from '@/lib/s
 type WorkspaceEditor = Editor<EditorType, undefined, undefined>
 type WorkspaceCodeView = CodeViewHandle<undefined, undefined>
 
-function selectedEditorText(editor: WorkspaceEditor): string | null {
+function selectedEditorText(editor: WorkspaceEditor, action: 'draft' | 'drag'): string | null {
   const selection = editor.getViewState().selections?.[0]
   if (
     !selection ||
@@ -20,7 +20,12 @@ function selectedEditorText(editor: WorkspaceEditor): string | null {
     position.character
   const start = offset(selection.start)
   const end = offset(selection.end)
-  return start === end ? null : text.slice(Math.min(start, end), Math.max(start, end))
+  if (start === end) return null
+  const selected = text.slice(Math.min(start, end), Math.max(start, end))
+  // Select All includes the file terminator. Omit only that newline for a draft.
+  return action === 'draft' && selected.length === text.length
+    ? selected.replace(/\r?\n$/, '')
+    : selected
 }
 
 /** Bind selection and line navigation to the actual Pierre view and editor instances. */
@@ -60,9 +65,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
       ? nativeSelection.getRangeAt(0).getBoundingClientRect()
       : null
     // Pierre can retain a range with no visible anchor while the editor is being rebound.
-    // Match the document selection action without changing the raw text of a drag.
-    const text =
-      editor && rect && rect.height > 0 ? selectedEditorText(editor)?.trim() || null : null
+    const text = editor && rect && rect.height > 0 ? selectedEditorText(editor, 'draft') : null
     publishSelectedTextSelection(source, text, rect)
   }
   const reveal = () => {
@@ -143,7 +146,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
       }
     },
     onDragStart(event: React.DragEvent) {
-      const text = binding && editor ? selectedEditorText(editor) : null
+      const text = binding && editor ? selectedEditorText(editor, 'drag') : null
       if (text) writeSelectedTextDragData(event.dataTransfer, text)
     },
   }

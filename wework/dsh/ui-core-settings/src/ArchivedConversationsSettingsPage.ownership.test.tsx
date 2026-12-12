@@ -103,6 +103,24 @@ test('keeps cloud and local rows through a failed refresh and retries without a 
   expect(load).toHaveBeenCalledTimes(3)
 })
 
+test('ends pending cloud feedback if the notified archive read fails and allows retry', async () => {
+  const current = source()
+  current.list
+    .mockResolvedValueOnce({ items: [archivedItem], cloudStatus: 'loading' })
+    .mockRejectedValueOnce(new Error('Runtime unavailable'))
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText('Greet user')
+  expect(screen.getByTestId('archived-loading')).toBeInTheDocument()
+  act(notifyWorkbenchArchivesChanged)
+  const retry = await screen.findByTestId('archived-retry')
+  expect(screen.getByTestId('archived-error')).toHaveTextContent('Runtime unavailable')
+  expect(screen.queryByTestId('archived-loading')).not.toBeInTheDocument()
+  expect(screen.getByText('Greet user')).toBeInTheDocument()
+  fireEvent.click(retry)
+  await waitFor(() => expect(screen.getByTestId('archived-bulk-delete-button')).toBeEnabled())
+  expect(screen.queryByTestId('archived-error')).not.toBeInTheDocument()
+})
+
 test('verifies a local project deletion during a cloud outage without losing cloud rows', async () => {
   const current = source()
   const remote = archivedItemAt(2, { source: 'cloud', deviceId: 'remote', projectName: 'remote' })
