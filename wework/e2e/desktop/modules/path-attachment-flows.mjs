@@ -163,6 +163,13 @@ async function verifyComposerEditorScroll({ composerSelector, control }) {
     `The autocomplete menu must open outside the clipped content: ${popup.bottom} vs ${viewport.top}`
   )
   await control.command('press', composerSelector, { key: 'Escape' })
+  await control.command('waitFor', popupSelector, {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), '@')
+  await control.command('pasteText', composerSelector, { value: ' draft' })
+  assert.equal(await control.command('getValue', composerSelector), '@ draft')
   await control.command('fill', composerSelector, { value: '' })
 }
 
@@ -346,6 +353,10 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', thumbnail, { visible: false })
 
   await control.command('click', '[data-testid="add-context-button"]')
+  assert.match(
+    await control.command('getText', '[data-testid="draw-attachment-button"]'),
+    /绘制草图|Sketch an idea/
+  )
   await control.command('click', '[data-testid="draw-attachment-button"]')
   await control.command('waitFor', canvas, { visible: true })
   await draw()

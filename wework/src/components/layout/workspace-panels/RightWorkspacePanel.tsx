@@ -446,6 +446,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             branchName={review.branchName}
             targetBranchName={review.targetBranchName}
             focusFilePath={review.focusFilePath}
+            focusRequestId={review.focusRequestId}
             reviewMode={review.reviewMode}
             viewOptions={reviewViewOptions}
             onRefresh={onRefreshReview}

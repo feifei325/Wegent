@@ -3771,6 +3771,7 @@
     "worktrees_delete_failed": "删除工作树失败",
     "archived_conversations_title": "已归档任务",
     "archived_conversations_load_failed": "加载已归档任务失败",
+    "archived_cloud_refresh_failed": "云端归档刷新失败，请重试。",
     "archived_conversations_load_failed_detail": "加载已归档任务失败：{{message}}",
     "archived_search_placeholder": "搜索已归档任务",
     "archived_filter_menu_aria": "筛选和排序已归档任务",

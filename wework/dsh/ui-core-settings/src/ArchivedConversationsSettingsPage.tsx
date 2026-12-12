@@ -310,15 +310,18 @@ function ArchivedConversationsSettingsContent({
   const { items, loading } = snapshot
   const [actionError, setError] = useState<string | null>(null)
   const loadMessage = snapshot.failure?.cause instanceof Error ? snapshot.failure.cause.message : ''
-  const loadError = snapshot.failure
-    ? loadMessage
-      ? t(
-          'workbench.archived_conversations_load_failed_detail',
-          '加载已归档任务失败：{{message}}',
-          { message: loadMessage }
-        )
-      : t('workbench.archived_conversations_load_failed', '加载已归档任务失败')
-    : null
+  const loadError =
+    snapshot.failure?.source === 'cloud'
+      ? t('workbench.archived_cloud_refresh_failed')
+      : snapshot.failure
+        ? loadMessage
+          ? t(
+              'workbench.archived_conversations_load_failed_detail',
+              '加载已归档任务失败：{{message}}',
+              { message: loadMessage }
+            )
+          : t('workbench.archived_conversations_load_failed', '加载已归档任务失败')
+        : null
   const error = actionError ?? loadError
   const [search, setSearch] = useState('')
   const [source, setSource] = useState<ArchivedSourceFilter>('all')

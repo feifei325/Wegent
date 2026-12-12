@@ -1,6 +1,10 @@
 import { waitFor } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { expect, test } from 'vitest'
+import {
+  SELECTED_TEXT_CHANGED_EVENT,
+  type SelectedTextChangedDetail,
+} from '@/lib/selected-text-drag'
 import type { WorkspaceFileEntry, WorkspaceTextFileResponse } from '@/types/workspace-files'
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 
@@ -38,16 +42,27 @@ test('refresh only keeps the current document for a known, unchanged revision', 
     source.refreshFile()
     await waitFor(() => expect(source.getSnapshot().previewLoading).toBe(false))
   }
+  const cleared = new Set<string>()
+  const onSelection = (event: Event) => {
+    const { source, text } = (event as CustomEvent<SelectedTextChangedDetail>).detail
+    if (text === null) cleared.add(source)
+  }
+  window.addEventListener(SELECTED_TEXT_CHANGED_EVENT, onSelection)
   try {
     source.selectFile(entry(path))
     await waitFor(() => expect(source.getSnapshot().preview?.content).toBe('one'))
     await refresh({ ...response, content: 'two' })
     expect(source.getSnapshot().editedContent).toBe('two')
     await refresh({ ...response, revision: 'v2' })
+    expect(cleared).toContain(`workspace-preview:${path}`)
+    expect(cleared).toContain(`workspace-editor:${path}`)
+    cleared.clear()
     const version = source.getSnapshot().loadVersion
     await refresh({ ...response, modifiedAt: '2026-12-12T00:00:00Z' })
     expect(source.getSnapshot().loadVersion).toBe(version)
+    expect(cleared.size).toBe(0)
   } finally {
+    window.removeEventListener(SELECTED_TEXT_CHANGED_EVENT, onSelection)
     unsubscribe()
   }
 })

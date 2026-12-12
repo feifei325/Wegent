@@ -79,8 +79,7 @@ export function getProjectMenuDeviceName(
   workspace: RuntimeDeviceWorkspace | null,
   localLabel?: string
 ): string | null {
-  if (!localLabel) return null
-  if (isLocalProjectWorkspaceDevice(device)) return localLabel
+  if (isLocalProjectWorkspaceDevice(device)) return localLabel || null
   return getDisplayableNetworkHost(device?.name) ?? getDisplayableNetworkHost(workspace?.deviceName)
 }
 

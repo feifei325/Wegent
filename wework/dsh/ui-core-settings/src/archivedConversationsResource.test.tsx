@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { createCloudArchiveCache } from '@/api/hybrid/cloudArchiveCache'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { LocalHarnessSessionDescriptor } from '@/lib/local-terminal'
 import { createArchivedConversationsResource } from './archivedConversationsResource'
@@ -82,6 +83,34 @@ test('coalesces archive notifications and retains the independent harness rows',
   unmount()
   await resource.refreshRuntime()
   expect(list).toHaveBeenCalledTimes(3)
+})
+
+test('coalesces cloud invalidations and discards an in-flight list after deletion', async () => {
+  const notify = vi.fn()
+  const cache = createCloudArchiveCache(notify)
+  const local = { items: [archivedItem], total: 1, projectGroups: [] }
+  const pending = deferred<typeof local>()
+  const load = vi
+    .fn()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({
+      ...local,
+      items: [archivedItemAt(3, { source: 'cloud' })],
+    })
+  const read = () => cache.read('all', local, load)
+  await read()
+  for (let i = 0; i < 20; i++) {
+    cache.invalidate()
+    expect((await read()).cloudStatus).toBe('loading')
+  }
+  expect(load).toHaveBeenCalledOnce()
+  cache.clear()
+  pending.resolve({ ...local, items: [archivedItemAt(2, { source: 'cloud' })] })
+  await waitFor(() => expect(notify).toHaveBeenCalledOnce())
+  expect((await read()).items).toEqual([archivedItem])
+  await waitFor(() => expect(notify).toHaveBeenCalledTimes(2))
+  expect((await read()).items.map(item => item.id)).toEqual([archivedItem.id, 'conversation-3'])
+  expect(load).toHaveBeenCalledTimes(2)
 })
 
 test('retains valid runtime rows when the harness read fails and recovers on retry', async () => {

@@ -56,6 +56,7 @@ interface FileChangesReviewPanelProps {
   branchName?: string
   targetBranchName?: string
   focusFilePath?: string
+  focusRequestId?: number
   reviewMode?: 'branch' | 'unstaged' | 'staged' | 'commit' | 'previous-turn'
   viewOptions?: FileChangesReviewViewOption[]
   onRefresh?: () => Promise<void>
@@ -86,6 +87,7 @@ export function FileChangesReviewPanel({
   branchName,
   targetBranchName,
   focusFilePath,
+  focusRequestId,
   reviewMode,
   viewOptions,
   onRefresh,
@@ -108,10 +110,8 @@ export function FileChangesReviewPanel({
     (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
       ? 'dark'
       : 'light')
-  const [selection, setSelection] = useState<{
-    focusFilePath?: string
-    path?: string
-  }>({})
+  const focusRequest = focusRequestId ?? focusFilePath
+  const [selection, setSelection] = useState<{ request?: number | string; path: string }>()
   const [wrapLines, setWrapLines] = useState(false)
   const [hunksCollapsed, setHunksCollapsed] = useState(false)
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set())
@@ -140,10 +140,13 @@ export function FileChangesReviewPanel({
     [focusFilePath, sections]
   )
   const defaultSelectedIndex = focusSectionIndex >= 0 ? focusSectionIndex : 0
-  const selectedPathIndex =
-    selection.focusFilePath === focusFilePath && selection.path
-      ? findSectionIndexForPath(sections, selection.path)
-      : -1
+  const selectedPathIndex = useMemo(
+    () =>
+      selection && selection.request === focusRequest
+        ? findSectionIndexForPath(sections, selection.path)
+        : -1,
+    [selection, focusRequest, sections]
+  )
   const selectedIndex = selectedPathIndex >= 0 ? selectedPathIndex : defaultSelectedIndex
   const selectedSection = sections[selectedIndex] ?? sections[0]
 
@@ -159,14 +162,14 @@ export function FileChangesReviewPanel({
     (index: number) => {
       const section = sections[index]
       if (!section) return
-      setSelection({ focusFilePath, path: section.path })
+      setSelection({ request: focusRequest, path: section.path })
       setHunksCollapsed(false)
       requestAnimationFrame(() => scrollToSection(section, 'smooth'))
     },
-    [focusFilePath, scrollToSection, sections]
+    [focusRequest, scrollToSection, sections]
   )
 
-  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusFilePath, {
+  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusRequest, {
     enabled: focusSectionIndex >= 0 && selectedPathIndex < 0,
     block: 'start',
     behavior: 'instant',
@@ -257,13 +260,14 @@ export function FileChangesReviewPanel({
               onCopyGitApplyCommand={copyGitApplyCommand}
             />
             {refreshError || actionError ? (
-              <p
+              <div
                 role="alert"
                 data-testid="file-changes-review-action-error"
                 className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive wework:border-red-200 wework:bg-red-50 wework:text-red-700"
               >
-                {refreshError ?? actionError}
-              </p>
+                {refreshError && <p>{refreshError}</p>}
+                {actionError && <p>{actionError}</p>}
+              </div>
             ) : null}
             <div
               data-testid="file-changes-review-content"

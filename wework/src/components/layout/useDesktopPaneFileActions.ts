@@ -133,6 +133,7 @@ export function useDesktopPaneFileActions({
         openRightPanelTab('review')
         setReviewState({
           ...source,
+          focusRequestId: source.focusFilePath ? requestId : undefined,
           loading: true,
           diff: '',
           error: undefined,

@@ -14,7 +14,7 @@ import {
 interface ArchivedSnapshot {
   items: ArchivedConversationItem[]
   loading: boolean
-  failure: { cause: unknown } | null
+  failure: { cause: unknown; source?: 'cloud' } | null
 }
 
 /** Keep independent archive sources visible while the page owns its reads and cleanup subscriptions. */
@@ -44,21 +44,21 @@ export function createArchivedConversationsResource(
   let refreshOnOpen = true
   let needsHarnessRead = true
   let runtimeRefresh: ReturnType<typeof createRuntimeWorkRefreshQueue> | undefined
-  const readRuntime = async () => {
-    const forceRefresh = refreshOnOpen
-    refreshOnOpen = false
-    return [...(await api.listArchivedConversations({}, { forceRefresh })).items]
-  }
   const readHarness = async () =>
     (await listArchivedLocalHarnessSessions()).map(localHarnessArchivedItem)
   const query = createAsyncResource('settings/archived-conversations', async signal => {
     let failure: ArchivedSnapshot['failure'] = null
+    let loading = false
+    const forceRefresh = refreshOnOpen
+    refreshOnOpen = false
     await Promise.allSettled([
       (async () => {
         try {
-          const items = await readRuntime()
+          const response = await api.listArchivedConversations({}, { forceRefresh })
           if (signal.aborted) return
-          runtimeItems = items
+          runtimeItems = response.items
+          loading = response.cloudStatus === 'loading'
+          if (response.cloudStatus === 'failed') failure = { cause: null, source: 'cloud' }
         } catch (cause) {
           if (signal.aborted) return
           failure = { cause }
@@ -79,9 +79,10 @@ export function createArchivedConversationsResource(
         if (!signal.aborted) publish({ items: [...runtimeItems, ...harnessItems], failure })
       })(),
     ])
-    return { items: [...runtimeItems, ...harnessItems], failure }
+    return { items: [...runtimeItems, ...harnessItems], failure, loading }
   })
   const reload = () => {
+    if (state.failure?.source === 'cloud') refreshOnOpen = true
     needsHarnessRead = true
     return query.reload()
   }
@@ -90,8 +91,7 @@ export function createArchivedConversationsResource(
     if (current.status === 'loading') {
       version += 1
       publish({ loading: true, failure: null })
-    } else if (current.status === 'ready' && current.data)
-      publish({ ...current.data, loading: false })
+    } else if (current.status === 'ready' && current.data) publish(current.data)
     else if (current.status === 'error')
       publish({ loading: false, failure: { cause: current.error } })
   }
@@ -134,7 +134,12 @@ export function createArchivedConversationsResource(
     },
     async fetchAll() {
       const startedVersion = version
-      const [runtime, harness] = await Promise.all([readRuntime(), readHarness()])
+      // Bulk deletion verification needs an authoritative list, not a refreshing snapshot.
+      const [response, harness] = await Promise.all([
+        api.listArchivedConversations({}, { awaitCloud: true }),
+        readHarness(),
+      ])
+      const runtime = response.items
       return { runtime, harness, items: [...runtime, ...harness], version: startedVersion }
     },
     applyVerifiedItems(
@@ -150,7 +155,7 @@ export function createArchivedConversationsResource(
       const retained = new Set(items.map(itemAddressKey))
       runtimeItems = verified.runtime.filter(item => retained.has(itemAddressKey(item)))
       harnessItems = verified.harness.filter(item => retained.has(itemAddressKey(item)))
-      query.update(() => ({ items, failure: null }))
+      query.update(() => ({ items, failure: null, loading: false }))
     },
   }
 }

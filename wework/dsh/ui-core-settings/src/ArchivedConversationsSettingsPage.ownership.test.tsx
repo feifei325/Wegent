@@ -1,6 +1,8 @@
 import '@/i18n'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { createCloudArchiveCache } from '@/api/hybrid/cloudArchiveCache'
+import { notifyWorkbenchArchivesChanged } from '@/features/workbench/workbenchCloudDataEvents'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { archivedItem, archivedItemAt } from './archivedConversations.testFixtures'
 import { ArchivedConversationsSettingsPage } from './ArchivedConversationsSettingsPage'
@@ -57,6 +59,40 @@ test('keeps runtime records visible while another archive source is loading', as
   await act(async () => pending.resolve([]))
   await waitFor(() => expect(screen.getByTestId('archived-bulk-delete-button')).toBeEnabled())
   expect(screen.queryByTestId('archived-loading')).not.toBeInTheDocument()
+})
+
+test('keeps cloud and local rows through a failed refresh and retries without a notification loop', async () => {
+  const cache = createCloudArchiveCache(notifyWorkbenchArchivesChanged)
+  const current = source()
+  const local = { items: [archivedItem], total: 1, projectGroups: [] }
+  const cloud = (index: number) => ({
+    ...local,
+    items: [archivedItemAt(index, { source: 'cloud', deviceId: 'remote' })],
+  })
+  const pending = Promise.withResolvers<ReturnType<typeof cloud>>()
+  const load = vi
+    .fn()
+    .mockResolvedValueOnce(cloud(2))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(cloud(3))
+  current.list.mockImplementation((_, options) => cache.read('all', local, load, options))
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText('Archived conversation 2')
+  cache.invalidate()
+  act(notifyWorkbenchArchivesChanged)
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+  expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
+  await act(async () => pending.reject(new Error('Cloud unavailable')))
+  const retry = await screen.findByTestId('archived-retry')
+  expect(screen.getByText('Greet user')).toBeInTheDocument()
+  expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
+  expect(screen.getByTestId('archived-bulk-delete-button')).toBeDisabled()
+  expect(load).toHaveBeenCalledTimes(2)
+  fireEvent.click(retry)
+  await screen.findByText('Archived conversation 3')
+  expect(screen.queryByText('Archived conversation 2')).not.toBeInTheDocument()
+  expect(screen.queryByTestId('archived-error')).not.toBeInTheDocument()
+  expect(load).toHaveBeenCalledTimes(3)
 })
 
 test('closes an old delete confirmation and hides old records when the API owner changes', async () => {

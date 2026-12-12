@@ -48,13 +48,15 @@ async function verifyUnchangedRefresh({
         const lines = document.querySelector(${JSON.stringify(reviewLinesSelector)})
         const refresh = document.querySelector(${JSON.stringify(reviewRefreshSelector)})
         const scroller = lines?.querySelector('.scrollbar-soft')
-        if (!scroller || !refresh) return null
+        const panel = lines?.closest('[data-testid="file-changes-review-panel"]')
+        if (!scroller || !refresh || !panel) return null
         const initialTop = scroller.scrollTop
         return new Promise(resolve => {
           const finish = status => {
             observer.disconnect()
             clearTimeout(timer)
             resolve({ status, connected: lines.isConnected && scroller.isConnected,
+              error: panel.querySelector('[data-testid="file-changes-review-action-error"]')?.textContent,
               offset: Math.abs(scroller.scrollTop - initialTop) })
           }
           const observer = new MutationObserver(changes => {
@@ -77,6 +79,7 @@ async function verifyUnchangedRefresh({
       returnByValue: true,
     })
     assert.equal(result.value?.status, 'completed', 'Unchanged review did not finish refreshing')
+    assert.equal(result.value.error, undefined, `Review refresh failed: ${result.value.error}`)
     assert.equal(result.value.connected, true, 'Refresh replaced the active Diff scroller')
     assert.ok(result.value.offset <= 1, 'Unchanged review jumped to a different scroll position')
   }, [
@@ -234,7 +237,8 @@ async function verifyLiveFontRoundTrip({
     await refreshUnchanged()
     const refreshed = await readGeometry(beforeFont)
     assert.ok(
-      refreshed.connected && refreshed.anchor?.index === beforeFont.anchor.index &&
+      refreshed.connected &&
+        refreshed.anchor?.index === beforeFont.anchor.index &&
         Math.abs(refreshed.anchor.offset - beforeFont.anchor.offset) <= 2,
       'Unchanged review lost its visible line during refresh'
     )

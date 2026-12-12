@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { disconnectDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
-import { until } from '../modules/plugin-regression-fixture.mjs'
+import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 async function startLoopbackProxy(target, hostname) {
@@ -13,6 +13,27 @@ async function startLoopbackProxy(target, hostname) {
   })
   proxy.url = 'http://' + hostname + ':' + proxy.server.address().port
   return proxy
+}
+
+async function verifySidebarAuthorization(control, timeoutMs) {
+  const ready = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', testId('login-menu-button'), ready)
+  await control.command('waitFor', testId('cloud-authorization-form'), ready)
+  await control.command('click', testId('cloud-connection-close-button'))
+  await control.command('waitFor', testId('cloud-connection-dialog'), { visible: false, timeoutMs })
+  await control.command('clickWhenEnabled', testId('settings-button'), ready)
+  await control.command('waitFor', testId('settings-menu-button'), ready)
+  assert.equal(
+    Number(
+      await control.command('getElementCount', testId('cloud-authorization-form'), {
+        visible: true,
+      })
+    ),
+    0,
+    'The settings gear opened the sign-in form'
+  )
+  await control.command('press', testId('settings-menu-button'), { key: 'Escape' })
+  await control.command('waitFor', testId('settings-menu-button'), { visible: false, timeoutMs })
 }
 
 export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
@@ -30,12 +51,14 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
       cloud = environment
     },
     async prepareApp({ appEnvironment }) {
+      appEnvironment.WEWORK_BACKEND_URL = cloud.backendUrl
       externalBrowser = await prepareExternalBrowserFixture(resultDir, uiTimeoutMs)
       Object.assign(appEnvironment, externalBrowser.appEnvironment)
     },
 
     async verify(control) {
       await externalBrowser.start()
+      await verifySidebarAuthorization(control, uiTimeoutMs)
       // Extra loopback addresses exercise HTTP hosts outside the Connector
       // allowlist while keeping both real service proxies local to the runner.
       const origin = await control.command('getLocationOrigin', 'body')

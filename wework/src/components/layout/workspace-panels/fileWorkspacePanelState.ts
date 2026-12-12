@@ -233,6 +233,10 @@ export function createFileWorkspacePanelState(
   const setDirectoryTreeVisible = (
     directoryTreeVisible: FileWorkspaceState['directoryTreeVisible']
   ) => publish({ directoryTreeVisible })
+  const clearTextSelection = (path: string) => {
+    publishSelectedTextSelection(`workspace-editor:${path}`, null)
+    publishSelectedTextSelection(`workspace-preview:${path}`, null)
+  }
   const clearDocument = () => publish({ preview: null, editedContent: '', loadVersion: undefined })
   function acceptRead(
     file: WorkspaceTextFileResponse,
@@ -254,6 +258,7 @@ export function createFileWorkspacePanelState(
       return
     }
 
+    if (options?.preserveView && previous?.path === file.path) clearTextSelection(file.path)
     const previewMode = options?.preserveView
       ? snapshot.previewMode
       : isHtmlFile(file.name) && options?.lineStart !== undefined
@@ -318,10 +323,8 @@ export function createFileWorkspacePanelState(
       workspaceSource: stableTarget.workspaceSource ?? null,
     })
     const previousPreviewPath = snapshot.preview?.path ?? null
-    if (previousPreviewPath && (options?.preserveView || previousPreviewPath !== entry.path)) {
-      publishSelectedTextSelection(`workspace-editor:${previousPreviewPath}`, null)
-      publishSelectedTextSelection(`workspace-preview:${previousPreviewPath}`, null)
-    }
+    if (previousPreviewPath && previousPreviewPath !== entry.path)
+      clearTextSelection(previousPreviewPath)
     // Same-file refresh has its own feedback inside the existing toolbar button.
     if (!options?.preserveView) flushSync(() => setPreviewTransitionVisible(true))
     publish({

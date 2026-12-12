@@ -22,7 +22,7 @@ import { type EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
 
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
-import type { DesktopReviewMode } from '../desktopWorkbenchPaneTypes'
+import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
 import {
   type FileWorkspacePanelHandle,
   type FileWorkspacePanelSelection,
@@ -87,18 +87,7 @@ export interface RightWorkspaceBrowserState {
   }
 }
 
-export interface RightWorkspaceReviewState {
-  loading: boolean
-  diff: string
-  error?: string
-  refreshError?: string
-  reviewTitle?: string
-  defaultFileTreeVisible?: boolean
-  branchName?: string
-  targetBranchName?: string
-  focusFilePath?: string
-  reviewMode?: DesktopReviewMode
-}
+export type RightWorkspaceReviewState = Omit<DesktopReviewState, 'reloadDiff' | 'sourceSubtaskId'>
 
 export type RightWorkspacePanelHandle = FileWorkspacePanelHandle
 

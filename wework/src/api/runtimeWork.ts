@@ -90,6 +90,15 @@ import type { KeybindingOverride } from '@/lib/keybindings'
 
 export const REMOTE_TEAM_BACKEND_UNSUPPORTED = 'REMOTE_TEAM_BACKEND_UNSUPPORTED'
 
+export interface ArchiveReadOptions {
+  forceRefresh?: boolean
+  awaitCloud?: boolean
+}
+
+export interface ArchiveReadResult extends ArchivedConversationsListResponse {
+  cloudStatus?: 'loading' | 'failed'
+}
+
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
   preferCached?: boolean
   /** Read unresolved interactions across project/sidebar visibility filters. */
@@ -362,9 +371,9 @@ export function createRuntimeWorkApi(client: HttpClient) {
     },
     listArchivedConversations(
       data: ArchivedConversationsListRequest = {},
-      options?: { forceRefresh?: boolean }
-    ): Promise<ArchivedConversationsListResponse> {
-      // This transport always fetches fresh results. Only the hybrid cache uses the option.
+      options?: ArchiveReadOptions
+    ): Promise<ArchiveReadResult> {
+      // Direct transports already await fresh results. Only the hybrid service caches cloud rows.
       void options
       return client.post('/runtime-work/archived-conversations/list', data)
     },

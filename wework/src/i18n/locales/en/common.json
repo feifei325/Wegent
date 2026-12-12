@@ -3780,6 +3780,7 @@
     "worktrees_delete_failed": "Failed to delete worktree",
     "archived_conversations_title": "Archived tasks",
     "archived_conversations_load_failed": "Failed to load archived tasks",
+    "archived_cloud_refresh_failed": "Couldn’t refresh cloud archives. Try again.",
     "archived_conversations_load_failed_detail": "Failed to load archived tasks: {{message}}",
     "archived_search_placeholder": "Search archived tasks",
     "archived_filter_menu_aria": "Filter and sort archived tasks",

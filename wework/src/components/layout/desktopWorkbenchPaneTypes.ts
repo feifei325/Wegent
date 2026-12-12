@@ -3,6 +3,7 @@ import type { EnvironmentDiffMode } from '@/api/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 
 export interface DesktopReviewState extends DesktopReviewMetadata {
+  focusRequestId?: number
   loading: boolean
   diff: string
   error?: string
