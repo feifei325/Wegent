@@ -71,6 +71,11 @@ async function verifyTerminalCloseOrder(control, platform, modifier) {
   assert.ok(sessionId)
   await verifyRightTabCloseOrder(control, pressFromTerminal, shell)
   await control.command('waitFor', `${bottom}[aria-hidden="false"]`)
+  assert.equal(
+    await control.command('getAttribute', terminal, { value: 'data-session-id' }),
+    sessionId
+  )
+  assert.ok(processIsAlive(first), 'Closing the right workspace stopped the bottom terminal')
   await control.command(
     'clickWhenEnabled',
     `${bottom} [data-testid="workspace-terminal-new-tab-button"]`
