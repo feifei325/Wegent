@@ -15,9 +15,11 @@ vi.mock('@/lib/embedded-browser', async importOriginal => ({
 test.each([
   { tabs: ['review'], selected: 'browser:A', expected: 'review' },
   { tabs: ['review', 'plan'], selected: 'plan', expected: 'plan' },
+  { tabs: ['work-item', 'review'], selected: 'work-item', expected: 'review' },
+  { tabs: ['review'], selected: 'launcher', expected: 'launcher' },
   { tabs: [], selected: 'browser:A', expected: 'launcher' },
 ] as const)(
-  'uses current tabs when confirming a browser close ($expected)',
+  'uses current tabs when confirming a browser close ($selected to $expected)',
   async ({ tabs, selected, expected }) => {
     const state = createDesktopPaneWorkspaceStateForPane(undefined, {
       'browser:A': normalizeRightWorkspaceBrowserState(
@@ -33,6 +35,7 @@ test.each([
     })
     state.setRightPanelTabs(['browser:A', 'dsh:B', ...tabs])
     state.setRightPanelView('browser:A')
+    let workItemContextAvailable = true
     let close!: ReturnType<typeof useDesktopPanePanelActions>['closeRightPanelTab']
     function Harness() {
       const actions = useDesktopPanePanelActions({
@@ -45,7 +48,10 @@ test.each([
         rightPanelExtensionTabsRef: { current: state.getSnapshot().rightPanelExtensionTabs },
         effectiveRightPanelTabs: state.getSnapshot().rightPanelTabs,
         removeRightPanelTab: (tab: RightWorkspacePanelTab) =>
-          state.removeRightPanelTab(tab, () => true),
+          state.removeRightPanelTab(
+            tab,
+            candidate => workItemContextAvailable || candidate !== 'work-item'
+          ),
         paneMessages: [],
         services: {},
         t: (key: string) => key,
@@ -70,6 +76,7 @@ test.each([
     try {
       rightWorkspaceDshSidebar.closeTab('B')
       if (selected !== 'browser:A') state.setRightPanelView(selected)
+      if (selected === 'work-item') workItemContextAvailable = false
     } finally {
       sidebar.suspend()
     }

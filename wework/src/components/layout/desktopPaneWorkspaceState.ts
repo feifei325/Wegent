@@ -124,7 +124,7 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
       snapshot = {
         ...snapshot,
         rightPanelTabs,
-        rightPanelView: remaining ? (active === tab ? remaining : active) : 'launcher',
+        rightPanelView: active === 'launcher' || !remaining ? 'launcher' : remaining,
         rightPanelOpen: Boolean(remaining) && snapshot.rightPanelOpen,
         rightPanelExpanded: Boolean(remaining) && snapshot.rightPanelExpanded,
       }
