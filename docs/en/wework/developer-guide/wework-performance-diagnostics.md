@@ -78,6 +78,8 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
+On disposable GitHub-hosted macOS runners, the performance job disables Spotlight indexing on the startup volume before checkout so indexing source files and build outputs does not compete for CPU. Self-hosted runners and local runs keep their indexing settings.
+
 After idle sampling, the check waits for host CPU utilization to reach 75% or less before sending the single task. Each workload runs once. If no qualifying sample arrives within the UI step timeout, the check fails. `renderer-threshold-measurements.json` retains completed idle measurements and records the valid sample count, minimum utilization, and cumulative CPU times in `hostCpuFailure`. GitHub Actions also takes one snapshot of the top CPU consumers after failure, excluding command arguments.
 
 The gate uses one bounded renderer thread trace for the ten-task foreground conversation and Pending Issues phases. The CI artifact `renderer-threshold-measurements.json` includes the Pending Issues window's thread CPU lower bounds and whole-trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run; events are retained only in `concurrentTrace.traceEvents`. Run the separate manual `profile:renderer --capture --thread-timing` diagnostic for full native stacks.

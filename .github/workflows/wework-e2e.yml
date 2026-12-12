@@ -1539,6 +1539,11 @@ jobs:
       MACOS_COMPLETE_BUILD: ${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
 
     steps:
+      # Spotlight can keep all cores busy indexing checkout and build files during profiling.
+      - name: Disable Spotlight indexing on the disposable profiling runner
+        if: runner.environment == 'github-hosted' && needs.changes.outputs.wework_desktop_renderer_profile == 'true'
+        run: sudo -n /usr/bin/mdutil -i off /
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
