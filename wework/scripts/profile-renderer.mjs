@@ -62,6 +62,7 @@ import {
   cpuPercent,
   cpuSnapshot,
   peakTenSecondCpuWindow,
+  readRunnerCpuLeaders,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -1639,6 +1640,9 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let idleCpuWindow
+      let idleStartMetrics
+      let idleEndMetrics
+      let hostCpuFailure
       let idleCaretComparison
       const concurrentCpuSamples = { foreground: [], pending: [] }
       let componentRenderCaptureStarted = false
@@ -1852,9 +1856,7 @@ export function createDesktopScenario({
           idleAnimations = { before: await readAnimations(), after: null }
         await idleGcTrace?.start()
         let idleStart
-        let idleStartMetrics
         let idleEnd
-        let idleEndMetrics
         let hostCpuAfterIdle
         try {
           idleStartMetrics = await readRendererMetrics?.()
@@ -1993,6 +1995,9 @@ export function createDesktopScenario({
         // Trace export and other host work can saturate the runner. Check actual
         // CPU availability before sending, never discard or repeat a measured turn.
         if (hostCpuAfterIdle) {
+          const initial = hostCpuAfterIdle
+          let samples = 0
+          let minimumBusy = null
           const pressure = await waitForValue(
             () => {
               const now = cpuTimeSample()
@@ -2000,13 +2005,26 @@ export function createDesktopScenario({
                 now.total > hostCpuAfterIdle.total
                   ? cpuLoadRatioBetween(hostCpuAfterIdle, now)
                   : null
+              if (busy !== null) {
+                samples++
+                minimumBusy = Math.min(minimumBusy ?? busy, busy)
+              }
               hostCpuAfterIdle = now
               return { busy }
             },
             ({ busy }) => busy !== null && busy <= 0.75,
             'Renderer turn requires available host CPU after the idle trace',
             uiTimeoutMs
-          )
+          ).catch(async error => {
+            hostCpuFailure = {
+              samples,
+              minimumBusy,
+              idleMs: hostCpuAfterIdle.idle - initial.idle,
+              totalMs: hostCpuAfterIdle.total - initial.total,
+              processes: await readRunnerCpuLeaders(),
+            }
+            throw error
+          })
           console.log('[renderer-profile] Host CPU before turn', pressure)
         }
         assert.ok(
@@ -2360,6 +2378,10 @@ export function createDesktopScenario({
           if (enforceBudgets && verificationFailed && !reportWritten) {
             await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
               incomplete: true,
+              idleCpuWindow,
+              idleStartMetrics,
+              idleEndMetrics,
+              hostCpuFailure,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               concurrentTrace: concurrentTrace?.result,

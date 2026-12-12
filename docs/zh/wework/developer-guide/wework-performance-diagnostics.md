@@ -76,7 +76,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
-空闲采样结束后，检查脚本会在发送单任务前确认整机 CPU 使用率不高于 75%。如果在 UI 步骤时限内始终没有满足条件的样本，检查会失败。每个场景只测一次，保留全部测量结果。
+空闲采样结束后，检查脚本会在发送单任务前确认整机 CPU 使用率不高于 75%。每个场景只测一次。如果在 UI 步骤时限内始终没有满足条件的样本，检查会失败。`renderer-threshold-measurements.json` 会保留已完成的空闲测量，并在 `hostCpuFailure` 中记录有效样本数、最低使用率和累计 CPU 时间。GitHub Actions 还会在失败后采集一次 CPU 占用最高的进程摘要，不含命令行参数。
 
 门禁用一条有界的渲染线程时间线覆盖十任务的前台会话和待处理事项阶段。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录待处理事项窗口的线程 CPU 下界及整条 trace 的捕获完整性，便于与同一次运行的进程峰值对照；事件仅保留在 `concurrentTrace.traceEvents` 中。可手动运行 `profile:renderer --capture --thread-timing` 单独采集完整原生堆栈。
 
