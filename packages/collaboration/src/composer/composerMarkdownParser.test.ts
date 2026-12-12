@@ -1,4 +1,6 @@
+import { EditorState, TextSelection } from 'prosemirror-state'
 import { expect, it } from 'vitest'
+import { insertComposerLineBreak } from './composerMarkdownEditing'
 import { createComposerDocument, serializeComposerDocument } from './composerProseMirrorModel'
 import { composerMarkdownText } from './composerMarkdownParser'
 
@@ -15,6 +17,20 @@ it.each([
     expect(document.firstChild?.type.name).toBe('code_block')
   }
 )
+
+it.each(['    ', '\t', '  \t', ''])('keeps code with indent %j intact on reopen', indent => {
+  const line = `${indent}run()`
+  const doc = createComposerDocument(indent ? line : '```py\nrun()\n```')
+  let state = EditorState.create({ doc, selection: TextSelection.create(doc, 1 + line.length) })
+  insertComposerLineBreak(state, transaction => {
+    state = state.apply(transaction)
+  })
+  state = state.apply(state.tr.insertText('next()'))
+
+  const reopened = createComposerDocument(serializeComposerDocument(state.doc))
+  expect(reopened.firstChild?.type.name).toBe('code_block')
+  expect(reopened.firstChild?.textContent).toBe(`${line}\n${indent}next()`)
+})
 
 it('keeps explicitly fenced code as a Markdown block', () => {
   const value = '```py\n    run()\n```'
