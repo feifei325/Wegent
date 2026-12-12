@@ -81,8 +81,10 @@ pub(crate) async fn load_timeline_page(
     // provider cursor is independent of the refreshed turn lifecycle metadata.
     let (mut metadata, mut first_page) = match previous.as_ref() {
         Some(cursor) if cursor.snapshot_id.is_none() => {
+            // This future is nested in IPC dispatch even for unrelated requests.
+            // Keep only one provider request inline in the continuation state.
             let (metadata, page) = tokio::try_join!(
-                read_metadata,
+                Box::pin(read_metadata),
                 read_timeline_page(client, thread_id, cursor.cursor.as_deref())
             )?;
             (metadata, Some(page))
