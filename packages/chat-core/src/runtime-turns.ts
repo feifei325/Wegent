@@ -39,6 +39,7 @@ import {
   replaceAt,
 } from "./runtime-turn-updates";
 import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
+import { prependHistory } from './runtime-history-pages'
 export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 
@@ -59,8 +60,7 @@ export function hydrateRuntimeConversationTurns(
       // The page may end inside the first loaded turn. Use the same
       // reconciliation for that boundary, including native item ordering.
       const prefix = reconcileTurns([local[0]], snapshot, [], true, [])
-      const next = prefix.slice(0, -1).concat(local)
-      next[prefix.length - 1] = prefix[prefix.length - 1]
+      const next = prependHistory(prefix, local, 1)
       // An immutable branch retained by another viewer must never observe
       // identities added by a later page. Transfer the index to one owner.
       historyTailIds.delete(local)

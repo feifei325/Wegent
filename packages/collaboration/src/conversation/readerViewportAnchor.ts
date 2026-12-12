@@ -4,6 +4,7 @@ import {
   findUserViewportAnchor,
   getMaximumScrollOffset,
   getTextOffsetRect,
+  matchesAnchorText,
 } from './conversationScrollGeometry'
 import {
   getConversationDiagnosticContext,
@@ -135,11 +136,11 @@ export function createReaderViewportAnchor(
       // Pure reader motion establishes a new reading position even on the
       // first measured frame. During reflow alone keep the existing anchor
       // until the layout settles.
-      if (readerScrollTop !== 0) return captureUserViewportAnchor()
-      // Wheel input precedes native scrolling. Until the viewport moves,
-      // the verified text position is still the reader's chosen anchor.
-      if (!layoutChanged) return anchor
-      return
+      // Inline Markdown can replace the text in a mounted paragraph on the only
+      // layout notification before a conversation switch, even when its top is stable.
+      if (readerScrollTop !== 0 || !matchesAnchorText(anchorElement, anchor.text))
+        return captureUserViewportAnchor()
+      return layoutChanged ? undefined : anchor
     }
     const previousScrollTop = scroller.scrollTop
     let appliedScrollTop = 0
@@ -169,9 +170,12 @@ export function createReaderViewportAnchor(
     // the reader's position. Counting the write we did apply keeps the reader's own scrolling
     // separable, and keeping the sample lets the next layout change finish the correction instead of
     // adopting the clamped position as the one the reader chose.
-    if (Math.abs(appliedScrollTop - correction) < 1 && !layoutChanged) {
-      // The reader is settled again where this sample was taken, so the next layout change has to
-      // measure from here rather than from a baseline that already includes this correction.
+    if (
+      Math.abs(appliedScrollTop - correction) < 1 &&
+      (!layoutChanged || !matchesAnchorText(anchorElement, anchor.text))
+    ) {
+      // A fully applied correction preserves the reading position. If the text
+      // was rewritten during reflow, the old sample can no longer restore it.
       return captureUserViewportAnchor()
     }
   }

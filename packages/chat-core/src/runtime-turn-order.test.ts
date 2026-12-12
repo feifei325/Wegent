@@ -57,6 +57,50 @@ describe("latest-page reconciliation with itemless historical turns", () => {
 });
 
 describe("native positions mixed with streamed turns", () => {
+  it('shares unvisited history across pages and keeps earlier snapshots addressable', () => {
+    const reply = (position: number): RuntimeConversationTurn => ({
+      id: 'turn-' + position,
+      position,
+      status: 'done',
+      items: [{ type: 'assistant_text', id: 'a-' + position, content: String(position), createdAt: '' }],
+    })
+    const initial = [reply(20), reply(21), reply(22)]
+    const original = projectRuntimeConversationTurns(initial)
+    const retainedTurn = initial[1]
+    const retained = original[1]
+    let turnReads = 0
+    let messageReads = 0
+    Object.defineProperty(initial, 1, {
+      get() {
+        turnReads++
+        return retainedTurn
+      },
+    })
+    Object.defineProperty(original, 1, {
+      get() {
+        messageReads++
+        return retained
+      },
+    })
+    let turns = initial
+    let messages = original
+    for (let index = 19; index >= 0; index--) {
+      turns = hydrateRuntimeConversationTurns(turns, [reply(index)], [])
+      messages = projectRuntimeConversationTurns(turns)
+      expect(messages[0].content).toBe(String(index))
+    }
+    // Only the initial identity index needs to read the retained turn.
+    expect(turnReads).toBeLessThanOrEqual(1)
+    expect(messageReads).toBe(0)
+    expect(turns.at(-2)).toBe(retainedTurn)
+    expect(messages.at(-2)).toBe(retained)
+    expect(messages.slice(16, 21).map(message => message.content)).toEqual([
+      '16', '17', '18', '19', '20',
+    ])
+    expect([...turns].map(turn => turn.position)).toEqual(Array.from({ length: 23 }, (_, i) => i))
+    expect(original.map(message => message.content)).toEqual(['20', '21', '22'])
+  })
+
   it('joins a split boundary and reconciles an older alias of an already retained reply', () => {
     const reply = (id: string, position: number, itemId = id): RuntimeConversationTurn => ({
       id,

@@ -21,6 +21,7 @@ import {
   findLatestGuidanceMessageId,
   findLatestUserMessageId,
   isConversationAnchorChunk,
+  matchesAnchorText,
   restoreConversationAnchor,
   setConversationScrollSnapshot,
 } from './conversationScrollGeometry'
@@ -404,8 +405,11 @@ export function createConversationScrollState(
         restoreNeedsDistance = false
       }
       restoreConversationAnchor(viewport, snapshot)
-    } else if (state.mode === 'read') restoreReaderPositionFromLayout()
-    else if (reason === 'resize') {
+    } else if (state.mode === 'read') {
+      const before = readerState.anchor
+      const sample = restoreReaderPositionFromLayout()
+      if (sample && sample !== before) save(undefined, sample)
+    } else if (reason === 'resize') {
       // A width change can reflow old rows as well as streamed text. Keep the
       // bottom pinned in this layout commit and let only new text restart motion.
       followBehavior = 'auto'
@@ -827,7 +831,8 @@ export function createConversationScrollState(
     const settled =
       state.mode === 'read' &&
       anchor?.element.isConnected &&
-      anchor.scrollTopPx + readerState.selfScrollOffset === viewport.scrollTop
+      anchor.scrollTopPx + readerState.selfScrollOffset === viewport.scrollTop &&
+      matchesAnchorText(anchor.element, anchor.text)
     save(undefined, settled ? anchor : undefined)
   }
   const endDrag = () => {

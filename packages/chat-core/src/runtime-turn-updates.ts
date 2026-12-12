@@ -7,6 +7,7 @@ import {
   mergeRuntimeConversationTurn,
 } from "./runtime-turn-merge";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
+import { copyHistory, lastHistoryIndex as findLastIndex } from './runtime-history-pages'
 
 import type { TurnFileChangesSummary } from "./runtime";
 import {
@@ -850,17 +851,7 @@ export function mergeProcessingBlockUpdate(
 }
 
 export function replaceAt<T>(items: T[], index: number, item: T): T[] {
-  const next = items.slice();
+  const next = copyHistory(items)
   next[index] = item;
   return next;
-}
-
-function findLastIndex<T>(
-  items: T[],
-  predicate: (item: T, index: number) => boolean,
-): number {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (predicate(items[index], index)) return index;
-  }
-  return -1;
 }

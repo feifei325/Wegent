@@ -11,6 +11,7 @@ import {
 } from './conversationViewportCache'
 import { createMarkdownWindowingScope } from '../markdown/MarkdownWindowingScope'
 import { createMessageListViewportPort } from './messageListViewportPort'
+import { restoreConversationAnchor } from './conversationScrollGeometry'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -194,6 +195,64 @@ it.each(['message-item', null] as const)('restores same-height anchor for %s', i
   } finally {
     release()
     dispose()
+    evictConversationViewport(key)
+  }
+})
+
+it.each([
+  [0, 0],
+  [24, 0],
+  [24, 24],
+])('persists rewritten Markdown with %ipx growth and %ipx movement', async (delta, shift) => {
+  const key = 'streaming-math-reader'
+  let height = 1600
+  let top = 614
+  const viewport = document.body.appendChild(document.createElement('div'))
+  viewport.innerHTML = '<div data-message-id="reply"><p data-scroll-anchor>Read $x</p></div>'
+  const paragraph = viewport.querySelector('p')!
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 400 },
+    scrollHeight: { get: () => height },
+  })
+  viewport.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400)
+  paragraph.getBoundingClientRect = () => new DOMRect(0, top - viewport.scrollTop, 600, 24)
+  const input: ConversationScrollInput = {
+    messages: [
+      { id: 'reply', role: 'assistant', content: 'Read $x', status: 'streaming', createdAt: '' },
+    ],
+    scrollRef: { current: viewport },
+  }
+  const state = createConversationScrollState(key, input)
+  const dispose = state.subscribe(() => {})
+  try {
+    state.update(input, {
+      scrollRef: input.scrollRef,
+      externalScrollInteractionRef: undefined,
+      contentRef: { current: viewport },
+      virtualizerRef: { current: null },
+      owner: { lease: null },
+    })
+    viewport.scrollTop = 600
+    state.markInput(new WheelEvent('wheel', { deltaY: -600 }))
+    state.scroll()
+    state.endInput()
+    expect(getConversationScrollSnapshot(key)?.anchor?.text).toBe('Read $x')
+
+    // Closing the math delimiter can coincide with reflow above the same paragraph.
+    height += delta
+    top += shift
+    paragraph.innerHTML = 'Read <span>x</span>'
+    state.handleContentLayoutChange()
+    // Leave before any further scrollend. The deferred cleanup persists the last snapshot.
+    dispose()
+    await Promise.resolve()
+    const saved = getConversationScrollSnapshot(key)!
+    expect(saved.anchor?.text).toBe('Read x')
+    viewport.scrollTop = 550
+    expect(restoreConversationAnchor(viewport, saved)).toBe(true)
+    expect(viewport.scrollTop).toBe(600 + shift)
+  } finally {
+    viewport.remove()
     evictConversationViewport(key)
   }
 })

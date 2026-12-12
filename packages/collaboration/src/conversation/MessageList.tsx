@@ -251,10 +251,11 @@ export const MessageList = memo(function MessageList({
     () => resolveAsyncRequestUserInputReplies(messages),
     [messages]
   )
-  const runtimeTurnsById = useMemo(
-    () => new Map(turns.flatMap(turn => (turn.id ? [[turn.id, turn] as const] : []))),
-    [turns]
-  )
+  const runtimeTurnsById = useMemo(() => {
+    const byId = new Map<string, RuntimeConversationTurn>()
+    for (const turn of turns) if (turn.id) byId.set(turn.id, turn)
+    return byId
+  }, [turns])
   const visibleMessages = useMemo(() => {
     const displayMessages =
       showProcessingStatus === false
@@ -273,8 +274,9 @@ export const MessageList = memo(function MessageList({
     }
     for (const turnId of userTurns) activityTurns.delete(turnId)
     return displayMessages.filter((message, index) => {
-      if (activityMessages.has(resolvedMessages[index])) return false
-      const questionSummaryRemoved = message !== resolvedMessages[index]
+      const original = displayMessages === resolvedMessages ? message : resolvedMessages[index]
+      if (activityMessages.has(original)) return false
+      const questionSummaryRemoved = message !== original
       if (questionSummaryRemoved && !shouldRenderMessage(message, false)) return false
       if (message.turnId && activityTurns.has(message.turnId) && message.role === 'assistant') {
         const turn = runtimeTurnsById.get(message.turnId)

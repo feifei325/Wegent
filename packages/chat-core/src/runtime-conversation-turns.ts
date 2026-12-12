@@ -7,6 +7,7 @@ export {
 } from "./runtime-turns";
 export { retainProjectionForTailItem, runtimeTurnTailRevisionKey } from "./runtime-turn-projection";
 export { appendAcceptedRuntimeConversationUser } from "./runtime-turn-updates";
+export { lastHistoryIndex } from './runtime-history-pages'
 
 export {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,

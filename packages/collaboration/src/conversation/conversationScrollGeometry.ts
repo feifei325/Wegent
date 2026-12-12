@@ -1,4 +1,5 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
 
 import {
   cacheConversationScrollSnapshot,
@@ -24,11 +25,8 @@ export function scrollPositionKey(
 }
 
 export function findLatestGuidanceMessageId(messages: WorkbenchMessage[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (message.runtimeGuidance === true) return message.id
-  }
-  return null
+  const index = lastHistoryIndex(messages, message => message.runtimeGuidance === true)
+  return messages[index]?.id ?? null
 }
 
 export function setConversationScrollSnapshot(key: string, snapshot: ConversationScrollSnapshot) {
@@ -153,10 +151,12 @@ function findConversationViewportAnchor(
   // Resolve only the same paragraph in the same item/chunk; a message-wide
   // ordinal can identify unrelated text after preceding Markdown chunks mount.
   // Appending streamed text preserves all previously sampled character positions.
-  const text = candidate?.textContent
-  return text === anchor.text || (anchor.text.length > 0 && text?.startsWith(anchor.text))
-    ? (candidate ?? null)
-    : null
+  return candidate && matchesAnchorText(candidate, anchor.text) ? candidate : null
+}
+
+export function matchesAnchorText(element: HTMLElement, saved: string): boolean {
+  const text = element.textContent ?? ''
+  return text === saved || (saved.length > 0 && text.startsWith(saved))
 }
 
 function findMessageItem(
@@ -315,10 +315,8 @@ export function restoreConversationAnchor(
 }
 
 export function findLatestUserMessageId(messages: WorkbenchMessage[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === 'user') return messages[index].id
-  }
-  return null
+  const index = lastHistoryIndex(messages, message => message.role === 'user')
+  return messages[index]?.id ?? null
 }
 
 export function getMaximumScrollOffset(element: HTMLElement): number {

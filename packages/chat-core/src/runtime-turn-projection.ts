@@ -7,6 +7,7 @@ import {
   stripPluginWorkspaceResultMarkers,
 } from "./plugin-workspace-result";
 import { parseCodeCommentContexts } from "./code-comment-context";
+import { prependHistory } from './runtime-history-pages'
 import type {
   ProcessingBlock,
   RuntimeAssistantDisplayItem,
@@ -32,26 +33,40 @@ interface FlatTurnProjection {
 const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 
+interface ProjectedView {
+  messages: WorkbenchMessage[]
+  hierarchical: boolean
+}
+
 interface PrependedProjection {
   prefix: RuntimeConversationTurn[]
-  previous: WorkbenchMessage[]
+  previous: ProjectedView
   replaced: number
 }
 
-// Keep only the immediately preceding flat view while a page is being
-// hydrated. Hierarchical blocks can change ownership across turns.
-const flatViews = new WeakMap<RuntimeConversationTurn[], WorkbenchMessage[] | PrependedProjection>()
+// Only retain the previous view until the new page is projected.
+const views = new WeakMap<RuntimeConversationTurn[], ProjectedView | PrependedProjection>()
+
+function isTextTurn(turn: RuntimeConversationTurn): boolean {
+  return turn.items.every(
+    item =>
+      item.type === 'assistant_text' ||
+      (item.type === 'user_message' && !item.message.runtimeGuidance)
+  )
+}
 
 export function retainProjectionForPrepend(
   before: RuntimeConversationTurn[],
   after: RuntimeConversationTurn[],
   prefix: RuntimeConversationTurn[]
 ) {
-  const previous = flatViews.get(before)
+  const previous = views.get(before)
   const first = flatTurnProjections.get(before[0])
-  if (Array.isArray(previous) && first) {
-    flatViews.set(after, { prefix, previous, replaced: first.messages.length })
-  }
+  if (!previous || !('messages' in previous) || !first) return
+  // A text-only page cannot change child ownership. A newly loaded tool
+  // might own a previously hidden child, even if the tool is not a subagent.
+  if (previous.hierarchical && (!first.textOnly || !prefix.every(isTextTurn))) return
+  views.set(after, { prefix, previous, replaced: first.messages.length })
 }
 
 const tailRevisionKeys = new WeakMap<RuntimeConversationTurn, object>();
@@ -133,8 +148,8 @@ export function projectRuntimeConversationTurn(
 export function projectRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
 ): WorkbenchMessage[] {
-  const retained = flatViews.get(turns)
-  if (Array.isArray(retained)) return retained
+  const retained = views.get(turns)
+  if (retained && 'messages' in retained) return retained.messages
   const changed = retained?.prefix ?? turns
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
@@ -163,23 +178,21 @@ export function projectRuntimeConversationTurns(
     }
     const messages = projectTurn(turn, hierarchy);
     // Text projections are independent of child ownership across turns.
-    const textOnly = turn.items.every(
-      (item) =>
-        item.type === "assistant_text" ||
-        (item.type === "user_message" && !item.message.runtimeGuidance),
-    );
+    const textOnly = isTextTurn(turn)
     if (!hierarchy || textOnly)
       flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
   });
-  if (hierarchy) {
-    if (retained) flatViews.delete(turns)
-    return projected
+  const messages =
+    retained && !hierarchy
+      ? prependHistory(projected, retained.previous.messages, retained.replaced)
+      : projected
+  if (turns.length > 1 && turns[0].position !== undefined) {
+    views.set(turns, {
+      messages,
+      hierarchical: Boolean(hierarchy || retained?.previous.hierarchical),
+    })
   }
-  const messages = retained
-    ? projected.concat(retained.previous.slice(retained.replaced))
-    : projected
-  if (turns.length > 1 && turns[0].position !== undefined) flatViews.set(turns, messages)
   return messages
 }
 
