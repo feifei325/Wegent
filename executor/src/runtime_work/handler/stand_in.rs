@@ -467,9 +467,12 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                let periodic = tokio::select! {
-                    _ = interval.tick() => true,
-                    _ = handler.remote_role_result_wakeup.notified() => false,
+                // One coalescing signal per executor. Periodic reconciliation
+                // still recovers accepted work after restart or a missed signal.
+                let (periodic, local_dispatch) = tokio::select! {
+                    _ = interval.tick() => (true, false),
+                    _ = handler.remote_role_result_wakeup.notified() => (false, false),
+                    _ = handler.local_role_dispatch_wakeup.notified() => (false, true),
                 };
                 if periodic {
                     if let Err(error) = handler.flush_local_role_cancellations().await {
@@ -478,12 +481,17 @@ impl RuntimeWorkRpcHandler {
                             &[("code", error.code)],
                         );
                     }
+                }
+                if periodic || local_dispatch {
                     if let Err(error) = handler.flush_stand_in_role_dependencies().await {
                         log_executor_event(
                             "Specialist prerequisite dispatch failed",
                             &[("code", error.code)],
                         );
                     }
+                }
+                if local_dispatch {
+                    continue;
                 }
                 if let Err(error) = handler.flush_remote_stand_in_role_requests(periodic).await {
                     log_executor_event(

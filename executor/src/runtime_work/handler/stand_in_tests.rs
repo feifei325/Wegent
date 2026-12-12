@@ -1250,15 +1250,22 @@ async fn issue_delegated_specialist_retains_tools_and_role_workspace() {
         "Issue-delegated specialist must honor its configured role workspace instead of stripping it"
     );
     role["workspace"] = Value::Null;
+    let brief = "x".repeat(32_000);
+    let mut delegation = delegation;
+    delegation["dependencyEvidence"] = json!([{"conclusion":"Build finished"}]);
     let payload = handler
         .prepare_delegated_turn(
-            &json!({"title":"Implement fix","message":"Implement the change and verify tests."}),
+            &json!({"title":"Implement fix","message":brief}),
             "issue-specialist",
             &role,
             delegation,
         )
         .await
         .unwrap();
+    let message = payload["message"].as_str().unwrap();
+    assert!(message.starts_with(&brief));
+    assert!(message.contains("Build finished"));
+    assert!(payload["executionRequest"]["standInDelegation"]["dependencyEvidence"].is_null());
     assert_ne!(payload["executionRequest"]["enable_tools"], json!(false));
     assert!(payload["executionRequest"]["system_prompt"]
         .as_str()

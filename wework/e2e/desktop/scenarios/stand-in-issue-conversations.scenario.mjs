@@ -20,7 +20,6 @@ import {
 } from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 import { createIssueDelegationStory } from '../modules/stand-in-issue-delegation-story.mjs'
-import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import {
   assistantMessage,
   createSse,
@@ -59,6 +58,7 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
   captureScreenshot,
   resultDir,
+  workspacePath,
 }) {
   let cloud, user, project, settings, environment, heldChild
   let duplicateExecutor, duplicateDeviceId
@@ -116,56 +116,6 @@ export function createDesktopScenario({
   const comments = issue =>
     request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`)
   const mention = () => [{ type: 'user', id: String(user.id), label: user.user_name }]
-
-  async function verifyDelegation(context, device) {
-    const { rpc } = context
-    assert.equal(device.status, 'online')
-    await withCloudRuntimeRequest(environment, async call => {
-      const remoteRpc = (method, params) => call(method, params, device.device_id)
-      const identity = await remoteRpc('runtime.stand_in.device_identity', {})
-      assert.ok(identity.backendDeviceId)
-      assert.notEqual(identity.backendDeviceId, context.appDevice)
-      const catalog = await remoteRpc('runtime.runner.catalog', {})
-      const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
-      assert.ok(model, 'The remote specialist needs its native model')
-      const role = {
-        ...standInRoleFixture(identity.deviceId, REMOTE_DEV_ROLE),
-        name: '远端开发助理',
-        enabled: true,
-        model,
-        taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
-        prompt: 'Handle implementation and verification tasks.',
-      }
-      const route = { ...role, executionDeviceId: identity.backendDeviceId }
-      await updateIssueAssistantDefinitions(request, [route])
-      const remoteSettings = await remoteRpc('runtime.stand_in.personal.get', { userId: user.id })
-      await remoteRpc('runtime.stand_in.personal.save', {
-        userId: user.id,
-        settings: { ...remoteSettings, roles: [...remoteSettings.roles, role] },
-      })
-      const sourceSettings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
-      await rpc('runtime.stand_in.personal.save', {
-        userId: user.id,
-        delegationRoute: { roleId: role.id, version: sourceSettings.version, route },
-      })
-      await delegation.verify({
-        ...context,
-        remoteRpc,
-        remoteDevice: identity.backendDeviceId,
-      })
-      const refreshed = await rpc('runtime.stand_in.personal.get', { userId: user.id })
-      await rpc('runtime.stand_in.personal.save', {
-        userId: user.id,
-        delegationRoute: { roleId: role.id, version: refreshed.version, route: null },
-      })
-      const remote = await remoteRpc('runtime.stand_in.personal.get', { userId: user.id })
-      await remoteRpc('runtime.stand_in.personal.save', {
-        userId: user.id,
-        settings: { ...remote, roles: remote.roles.filter(row => row.id !== role.id) },
-      })
-      await updateIssueAssistantDefinitions(request, [], [role.id])
-    })
-  }
 
   async function revealMessage(control, activity, id) {
     const selector = `${activity} [data-testid="cloud-task-activity-message-${id}"]`
@@ -390,6 +340,11 @@ export function createDesktopScenario({
       // Keep the active registration record, which remains an ambiguous alias,
       // without retaining an extra idle Executor during the scenario.
       await stopProcessGroup(duplicateExecutor)
+      const developmentWorkspace = await delegation.prepareRepositories({
+        control,
+        workspacePath,
+        project,
+      })
       const initial = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       settings = await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
@@ -399,6 +354,10 @@ export function createDesktopScenario({
             ...initial.roles,
             {
               ...standInRoleFixture(initial.executionDeviceId, ROLE),
+              workspace: {
+                projectKey: developmentWorkspace.projectKey,
+                executionMode: 'current_workspace',
+              },
               name: ROLE_NAME,
               enabled: true,
               manual: true,
@@ -417,6 +376,7 @@ export function createDesktopScenario({
             },
             {
               ...standInRoleFixture(initial.executionDeviceId, DEV_ROLE),
+              workspace: developmentWorkspace,
               name: '开发助理',
               enabled: true,
               taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
@@ -833,7 +793,11 @@ export function createDesktopScenario({
       )
       assert.equal(transcript.origin.triggerCommentId, null)
 
-      const delegationContext = {
+      await delegation.verifyOnDevice({
+        environment,
+        resultDir,
+        device: otherDevice,
+        localDevice: settings.executionDeviceId,
         control,
         reply,
         rpc,
@@ -848,14 +812,7 @@ export function createDesktopScenario({
         roleName: ROLE_NAME,
         appDevice: appDevice.execution_target_id,
         uiTimeoutMs,
-      }
-      await verifyDelegation(
-        {
-          ...delegationContext,
-          localDevice: settings.executionDeviceId,
-        },
-        otherDevice
-      )
+      })
       const beforeIndependence = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await verifyStandInConversationAssignmentIndependence({
         control,

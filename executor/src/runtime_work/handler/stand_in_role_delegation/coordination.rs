@@ -66,10 +66,15 @@ pub(super) fn validate_coordination_assignment(
     Ok(())
 }
 
-pub(in crate::runtime_work::handler) fn prepared_coordination_is_current(
+pub(in crate::runtime_work::handler) fn coordination_is_current(
     actor: &RuntimeTaskLink,
     request: &Value,
 ) -> bool {
+    if let Some(action) = request.get("coordinatedResult") {
+        return action["receipt"].is_string()
+            && issue_coordination_scope(&actor.runtime_handle["origin"]).as_ref()
+                == Some(&action["scope"]);
+    }
     let plan = &request["preparedCoordination"];
     plan.is_null()
         || (plan["activatedReceipt"].is_string()
@@ -116,15 +121,18 @@ fn reconcile_activation(
     Ok(false)
 }
 
-fn result_was_consumed(actor: &RuntimeTaskLink, saved: &Value, receipt: &Value) -> bool {
-    receipt.is_string()
-        && (saved["resultConsumedReceipt"] == *receipt
-            || actor.runtime_handle["standInRoleConsumedResults"]
-                .as_array()
-                .is_some_and(|receipts| receipts.contains(receipt)))
-}
-
 impl RuntimeWorkRpcHandler {
+    pub(super) fn result_was_consumed(
+        &self,
+        actor: &RuntimeTaskLink,
+        saved: &Value,
+        receipt: &Value,
+    ) -> bool {
+        receipt.as_str().is_some_and(|id| {
+            saved["resultConsumedReceipt"] == id || self.store.has_stand_in_role_receipt(actor, id)
+        })
+    }
+
     pub(super) fn prepare_role_coordination(
         &self,
         store: &LocalTaskStore,
@@ -189,7 +197,7 @@ impl RuntimeWorkRpcHandler {
                 .map(|receipt| json!(receipt))
                 .unwrap_or_else(|| saved["pendingResult"]["resultId"].clone())
         };
-        if result_was_consumed(actor, &saved, &receipt) {
+        if self.result_was_consumed(actor, &saved, &receipt) {
             return Err(denied());
         }
         Ok(
@@ -198,11 +206,11 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    fn verified_coordination_trigger(
+    pub(super) fn verified_coordination_trigger(
         &self,
         store: &LocalTaskStore,
         actor: &RuntimeTaskLink,
-    ) -> Result<(Value, Value), AppIpcError> {
+    ) -> Result<(Value, Value, String), AppIpcError> {
         let scope = issue_coordination_scope(&actor.runtime_handle["origin"]).ok_or_else(denied)?;
         let user = scope["userId"].as_i64().ok_or_else(denied)?;
         let request = &actor.runtime_handle["executionRequest"];
@@ -213,13 +221,21 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .ok_or_else(denied)?;
         let receipt = request["runtime_command_id"].as_str().ok_or_else(denied)?;
-        let saved = store
-            .stand_in_role_request(trigger, user)
+        let (saved, created) = store
+            .stand_in_role_request_with_created_at(trigger, user)
             .map_err(super::super::stand_in::settings_error)?
             .ok_or_else(denied)?;
         let intent = &saved["intent"];
         let attempt = saved["attempt"].as_u64().unwrap_or(0);
+        if store
+            .issue_role_attempt_stopped(user, trigger, attempt)
+            .map_err(super::super::stand_in::settings_error)?
+        {
+            return Err(denied());
+        }
         if saved["root"] != root
+            || (!request["standInRoleResultAttempt"].is_null()
+                && request["standInRoleResultAttempt"] != attempt)
             || saved["cancelRequested"] == true
             || saved["cancelGroup"] == true
             || intent["roleId"] == "@primary"
@@ -263,7 +279,99 @@ impl RuntimeWorkRpcHandler {
             json!({"scope":scope,"triggerTaskId":trigger,"triggerRoot":root,
             "triggerAttempt":attempt,"receipt":receipt}),
             saved,
+            created,
         ))
+    }
+
+    pub(super) fn validate_coordination_target(
+        &self,
+        actor: &RuntimeTaskLink,
+        intent: &Value,
+        settings: &Value,
+    ) -> Result<(), AppIpcError> {
+        let device = required(intent, "targetDevice")?;
+        if !self.role_grant_is_authorized(actor, intent) {
+            return Err(denied());
+        }
+        if !settings["lifecycle"]["status"].is_null()
+            || !actor_role_directory(
+                actor,
+                settings,
+                &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
+            )
+            .iter()
+            .any(|role| {
+                role["enabled"] == true
+                    && role["id"] == intent["roleId"]
+                    && role["executionDeviceId"] == device
+            })
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn lock_issue_coordination<'a>(
+        &'a self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        device: &str,
+        gate: &'a tokio::sync::Mutex<()>,
+    ) -> Result<
+        (
+            tokio::sync::MutexGuard<'a, ()>,
+            tokio::sync::MutexGuard<'a, ()>,
+            Value,
+        ),
+        AppIpcError,
+    > {
+        let user = actor.runtime_handle["origin"]["userId"]
+            .as_i64()
+            .ok_or_else(denied)?;
+        let origin = &actor.runtime_handle["origin"];
+        let local = origin["projectStore"] == "local" && origin["trigger"] != "mention";
+        let verify = async || {
+            let settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(super::super::stand_in::settings_error)?;
+            let (issue, _) = self
+                .validate_issue_task_source(store, actor, &settings, user, Some(device))
+                .await?;
+            validate_coordination_assignment(actor, &issue)?;
+            Ok::<_, AppIpcError>(settings)
+        };
+        role_issue_budget(None)
+            .read(&actor.local_task_id, "verify_issue_activation", async {
+                // Local assignment reads are synchronous. Preserve the FIFO position of
+                // simultaneous activations and check the assignment after both waits.
+                if local {
+                    let processing = gate.lock().await;
+                    let queue = self.turn_queue_operation.lock().await;
+                    return Ok((processing, queue, verify().await?));
+                }
+                // Never wait for a cloud response under either gate. A contended
+                // gate invalidates the preceding proof, including on a replay.
+                loop {
+                    let settings = verify().await?;
+                    let Ok(processing) = gate.try_lock() else {
+                        drop(gate.lock().await);
+                        continue;
+                    };
+                    let Ok(queue) = self.turn_queue_operation.try_lock() else {
+                        drop(processing);
+                        drop(self.turn_queue_operation.lock().await);
+                        continue;
+                    };
+                    let current = store
+                        .read_personal_stand_in(user, &self.device_id)
+                        .map_err(super::super::stand_in::settings_error)?;
+                    if current["version"] != settings["version"] {
+                        return Err(role_settings_changed());
+                    }
+                    return Ok((processing, queue, current));
+                }
+            })
+            .await
     }
 
     pub(super) async fn activate_role_coordination(
@@ -273,7 +381,6 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
         caller_command: Option<&str>,
         roles: &[Value],
-        cross_device: bool,
     ) -> Result<Value, AppIpcError> {
         let user = actor.runtime_handle["origin"]["userId"]
             .as_i64()
@@ -292,11 +399,10 @@ impl RuntimeWorkRpcHandler {
                     && role["id"] == intent["roleId"]
                     && role["executionDeviceId"] == device
             })
-            || (!cross_device && !self.stand_in_device_runs_here(device))
         {
             return Err(denied());
         }
-        let (mut activation, source) = self.verified_coordination_trigger(store, actor)?;
+        let (mut activation, source, _) = self.verified_coordination_trigger(store, actor)?;
         if caller_command != activation["receipt"].as_str() {
             return Err(denied());
         }
@@ -305,11 +411,14 @@ impl RuntimeWorkRpcHandler {
         if replayed {
             activation["evidence"] = target["dependencyEvidence"][0].clone();
         } else {
-            if result_was_consumed(actor, &source, &activation["receipt"]) {
+            if self.result_was_consumed(actor, &source, &activation["receipt"]) {
                 return Err(denied());
             }
             let outcome = if source["intent"]["sourceRoute"].is_null() {
-                let link = self.local_task_link(trigger).ok_or_else(denied)?;
+                let link = self
+                    .store
+                    .read_task(trigger, RuntimeTaskLink::shell_execution_snapshot)
+                    .ok_or_else(denied)?;
                 self.role_completion(&link, user).await?
             } else if source["resultReceipt"] == activation["receipt"] {
                 source["resolvedResult"].clone()
@@ -326,7 +435,9 @@ impl RuntimeWorkRpcHandler {
                 "title":source["intent"]["title"],"status":outcome["status"],"conclusion":outcome["conclusion"]});
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-        let _guard = gate.lock().await;
+        let (_guard, _queue, settings) = self
+            .lock_issue_coordination(store, actor, device, &gate)
+            .await?;
         // A concurrent activation may have advanced the target while evidence
         // was being read. Reconcile the accepted receipt before checking the
         // native attempt, which may already be running.
@@ -339,36 +450,12 @@ impl RuntimeWorkRpcHandler {
             activation["evidence"] = current["dependencyEvidence"][0].clone();
         }
         let intent = &current["intent"];
-        let device = required(intent, "targetDevice")?;
-        if !self.role_grant_is_authorized(actor, intent) {
-            return Err(denied());
-        }
-        let settings = store
-            .read_personal_stand_in(user, &self.device_id)
-            .map_err(super::super::stand_in::settings_error)?;
-        let source_role = self.validate_issue_delegation_source(actor, &settings, user)?;
-        if source_role["channelTaskPolicy"]["issue"]["crossDevice"] == false
-            && !self.stand_in_device_runs_here(device)
-        {
-            return Err(issue_channel_denied());
-        }
-        if !settings["lifecycle"]["status"].is_null()
-            || !actor_role_directory(
-                actor,
-                &settings,
-                &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
-            )
-            .iter()
-            .any(|role| {
-                role["enabled"] == true
-                    && role["id"] == intent["roleId"]
-                    && role["executionDeviceId"] == device
-            })
-        {
-            return Err(denied());
-        }
+        self.validate_coordination_target(actor, intent, &settings)?;
         if !replayed && intent["sourceRoute"].is_null() {
-            let link = self.local_task_link(id).ok_or_else(denied)?;
+            let link = self
+                .store
+                .read_task(id, RuntimeTaskLink::shell_execution_snapshot)
+                .ok_or_else(denied)?;
             let pending_intent = &current["pendingPreparedCoordination"]["intent"];
             self.validate_local_role_attempt_binding(&link, pending_intent, user)?;
             self.validate_role_attempt_state(
@@ -382,9 +469,9 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
         }
-        let (row, replayed) = self
-            .with_current_delegation_command(actor, caller_command, false, || {
-                let (current, source) = self
+        let (row, replayed) =
+            self.with_locked_delegation_command(actor, caller_command, false, || {
+                let (current, source, _) = self
                     .verified_coordination_trigger(store, actor)
                     .map_err(|_| TaskRuntimeError::VersionConflict)?;
                 if [
@@ -403,26 +490,17 @@ impl RuntimeWorkRpcHandler {
                     && self
                         .store
                         .read_task(&actor.local_task_id, |link| {
-                            // The snapshot was checked before the lock. The matched
-                            // command can only append its newly consumed receipt now.
-                            let before = actor.runtime_handle["standInRoleConsumedResults"]
-                                .as_array()
-                                .map_or(0, Vec::len);
-                            let current = link.runtime_handle["standInRoleConsumedResults"]
-                                .as_array()
-                                .map(Vec::as_slice)
-                                .unwrap_or_default();
-                            source["resultConsumedReceipt"] == activation["receipt"]
-                                || current.len() != before
-                                || current.last() == Some(&activation["receipt"])
+                            self.result_was_consumed(link, &source, &activation["receipt"])
                         })
                         .unwrap_or(true)
                 {
                     return Err(TaskRuntimeError::VersionConflict);
                 }
                 store.activate_prepared_role_task(id, user, expected_attempt, &activation)
-            })
-            .await?;
+            })?;
+        if !replayed && intent["sourceRoute"].is_null() {
+            self.local_role_dispatch_wakeup.notify_one();
+        }
         Ok(self.role_submission_response(user, id, &row, replayed))
     }
 
@@ -442,7 +520,7 @@ impl RuntimeWorkRpcHandler {
             .await?;
         validate_coordination_assignment(actor, &issue)?;
         self.with_current_delegation_command(actor, caller_command, false, || {
-            let (activation, source) = self.verified_coordination_trigger(&store, actor)
+            let (activation, source, _) = self.verified_coordination_trigger(&store, actor)
                 .map_err(|_| TaskRuntimeError::VersionConflict)?;
             if caller_command != activation["receipt"].as_str() {
                 return Err(TaskRuntimeError::VersionConflict);
@@ -492,8 +570,11 @@ mod tests {
         assert!(validate_coordination_assignment(&actor, &issue).is_ok());
         issue["metadata"]["assignment_history"] = json!([{}, {}]);
         assert!(validate_coordination_assignment(&actor, &issue).is_err());
-        assert!(result_was_consumed(&actor, &json!({}), &json!("consumed")));
-        assert!(!result_was_consumed(
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        assert!(handler.result_was_consumed(&actor, &json!({}), &json!("consumed")));
+        assert!(!handler.result_was_consumed(
             &actor,
             &json!({"resultConsumedReceipt":"old"}),
             &json!("new")

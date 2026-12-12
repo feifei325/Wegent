@@ -120,6 +120,25 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 
 #[tokio::test]
 async fn prepared_issue_activation_reconciles_two_waiting_requests_after_worker_starts() {
+    verify_waiting_activation(false, false).await;
+}
+
+#[tokio::test]
+async fn reassignment_while_activation_waits_preserves_completed_attempt() {
+    verify_waiting_activation(true, false).await;
+}
+
+#[tokio::test]
+async fn result_continues_a_pre_upgrade_assignment_once_without_preparation() {
+    verify_waiting_activation(false, true).await;
+}
+
+#[tokio::test]
+async fn reassignment_blocks_a_dynamic_result_waiting_for_admission() {
+    verify_waiting_activation(true, true).await;
+}
+
+async fn verify_waiting_activation(reassign: bool, dynamic: bool) {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, mut origin, mut settings) = {
         let _guard = crate::test_env::lock();
@@ -144,20 +163,31 @@ async fn prepared_issue_activation_reconciles_two_waiting_requests_after_worker_
         .store
         .bind_issue_conversation(&issue, "issue-chat")
         .unwrap();
-    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+    let connection = ConnectionConfig {
         backend_url: "https://example.invalid".into(),
         auth_token: "fixture".into(),
         authenticated_user_id: Some(7),
         ..Default::default()
-    });
+    };
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
 
     let make_intent = |role: &str, batch: &str, device: &str, route: Value| {
         json!({"roleId":role,"requestId":role,"sourceTaskId":"issue-chat","sourceDevice":"mac",
             "sourceRoute":route,"targetDevice":device,"title":role,"message":"Initial work",
-            "roleDelegation":{"root":batch,"ancestors":["issue-chat"]},
+            "roleDelegation":{"root":batch,"ancestors":["issue-chat"],"roles":["default",role],"rootDevice":"mac"},
             "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":batch}})
     };
     let mut target = make_intent("tester", "test-root", "mac", Value::Null);
+    if dynamic {
+        target
+            .as_object_mut()
+            .unwrap()
+            .remove("issueDelegationGrant");
+    }
     let trigger = make_intent("builder", "build-root", "remote", json!("mac"));
     for (id, batch, intent, device) in [
         ("test", "test-root", &target, "mac"),
@@ -177,51 +207,143 @@ async fn prepared_issue_activation_reconciles_two_waiting_requests_after_worker_
         completed_at: Some(1),
         runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
             "standInId":"tester","sourceTaskId":"issue-chat","roleDelegation":target["roleDelegation"]},
-            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}}),
+            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0,"userId":7,
+                "sourceTaskId":"issue-chat","roleDelegation":target["roleDelegation"]}}}),
         ..Default::default()
     });
-    target["followupRequestId"] = json!("after-build");
-    target["message"] = json!("Run tests after the build");
-    target["preparedCoordination"] = json!({"scope":super::stand_in_role_delegation::issue_coordination_scope(&origin).unwrap(),
+    if dynamic {
+        handler.store.update_task("test", |link| {
+            let (status, completed) =
+                super::stand_in_task_results::stand_in_result_completion(link).unwrap();
+            link.runtime_handle["standInResultReceipt"] = json!(
+                super::stand_in_task_results::stand_in_result_command(link, completed, status)
+            );
+        });
+    } else {
+        target["followupRequestId"] = json!("after-build");
+        target["message"] = json!("Run tests after the build");
+        target["preparedCoordination"] = json!({"scope":super::stand_in_role_delegation::issue_coordination_scope(&origin).unwrap(),
         "triggerTaskId":"build","triggerRoot":"build-root","triggerAttempt":0});
-    store
-        .continue_stand_in_role_request("test", 7, "build-root", &target, Some(0))
-        .unwrap();
+        store
+            .continue_stand_in_role_request("test", 7, "build-root", &target, Some(0))
+            .unwrap();
+    }
     let receipt = "build-result";
     assert!(store.stage_remote_stand_in_role_result("build", 7, 0,
         &json!({"taskId":"build","attempt":0,"status":"done","resultId":receipt,"conclusion":"Build finished"})).unwrap());
-    handler.store.update_task("issue-chat", |link| {
-        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,
-            "runtime_command_id":receipt,"standInRoleResultTaskId":"build","standInRoleResultRoot":"build-root"}});
-    });
-    let request: ExecutionRequest =
-        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
+    let mut request: ExecutionRequest =
+        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin,"user_id":7,
+            "runtime_command_id":receipt, "standInRoleResultTaskId":"build",
+            "standInRoleResultAttempt":0, "standInRoleResultRoot":"build-root"}))
+        .unwrap();
     let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
-    let args = json!({"taskId":"test","attempt":1});
+    handler
+        .stamp_stand_in_owner_request("issue-chat", &mut request, true, false)
+        .unwrap();
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin});
+        super::store_runtime_execution_request(&mut link.runtime_handle, &request);
+    });
+    let list = json!({"scope":"conversation"});
+    if dynamic {
+        assert!(handler
+            .role_delegation_operation(&identity, "list_role_tasks", &list, Some(receipt))
+            .await
+            .is_err());
+        let mut owner: ExecutionRequest =
+            serde_json::from_value(json!({"task_id":"issue-chat","origin":origin,
+            "user_id":7, "runtime_command_id":"trusted-issue-dispatch"}))
+            .unwrap();
+        handler
+            .stamp_stand_in_owner_request("issue-chat", &mut owner, false, true)
+            .unwrap();
+        handler.store.update_task("issue-chat", |link| {
+            super::store_runtime_execution_request(&mut link.runtime_handle, &owner);
+            super::store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        // A callback cannot reuse the correct task ID with a different attempt.
+        handler.store.update_task("issue-chat", |link| {
+            link.runtime_handle["executionRequest"]["standInRoleResultAttempt"] = json!(1);
+        });
+        assert!(handler
+            .role_delegation_operation(&identity, "list_role_tasks", &list, Some(receipt))
+            .await
+            .is_err());
+        handler.store.update_task("issue-chat", |link| {
+            link.runtime_handle["executionRequest"]["standInRoleResultAttempt"] = json!(0);
+        });
+        let page = handler
+            .role_delegation_operation(&identity, "list_role_tasks", &list, Some(receipt))
+            .await
+            .unwrap();
+        assert!(
+            page["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["taskId"] == "test" && row["status"] == "done"),
+            "{page}"
+        );
+    }
+    let (tool, args) = if dynamic {
+        (
+            "delegate_role_task",
+            json!({"taskId":"test","roleId":"tester","requestId":"first",
+            "message":"Verify the actual API result"}),
+        )
+    } else {
+        (
+            "activate_prepared_role_task",
+            json!({"taskId":"test","attempt":1}),
+        )
+    };
+    let mut duplicate = args.clone();
+    if dynamic {
+        duplicate["requestId"] = json!("regenerated");
+        duplicate["message"] = json!("Reworded after a transport retry");
+    }
     let gate = handler.task_send_gate("stand-in-processing:7");
     let guard = gate.lock().await;
-    // The local Issue and remote result are read synchronously before this gate.
     // Poll both futures under the held gate to force the same pending snapshot.
-    let first = handler.role_delegation_operation(
-        &identity,
-        "activate_prepared_role_task",
-        &args,
-        Some(receipt),
-    );
-    let second = handler.role_delegation_operation(
-        &identity,
-        "activate_prepared_role_task",
-        &args,
-        Some(receipt),
-    );
+    let first = handler.role_delegation_operation(&identity, tool, &args, Some(receipt));
+    let second = handler.role_delegation_operation(&identity, tool, &duplicate, Some(receipt));
     tokio::pin!(first, second);
     assert!(futures_util::poll!(first.as_mut()).is_pending());
     assert!(futures_util::poll!(second.as_mut()).is_pending());
-    assert_eq!(
-        store.stand_in_role_request("test", 7).unwrap().unwrap()["pendingPreparedCoordination"]
-            ["baseAttempt"],
-        0
-    );
+    if !dynamic {
+        assert_eq!(
+            store.stand_in_role_request("test", 7).unwrap().unwrap()["pendingPreparedCoordination"]
+                ["baseAttempt"],
+            0
+        );
+    }
+    if reassign {
+        let project = origin["cloudProjectId"].as_str().unwrap();
+        let issue = origin["loopItemId"].as_str().unwrap();
+        let version = store.get_task(project, issue).unwrap().version;
+        store
+            .update_task(
+                project,
+                issue,
+                serde_json::from_value(json!({"version":version,"assignee_user_id":8})).unwrap(),
+            )
+            .unwrap();
+        drop(guard);
+        assert_eq!(first.await.unwrap_err().code, "permission_denied");
+        assert_eq!(second.await.unwrap_err().code, "permission_denied");
+        let row = store.stand_in_role_request("test", 7).unwrap().unwrap();
+        assert_eq!(row["attempt"].as_u64().unwrap_or(0), 0);
+        if dynamic {
+            assert!(row["intent"]["issueDelegationGrant"].is_null());
+            assert!(handler
+                .role_delegation_operation(&identity, "list_role_tasks", &list, Some(receipt))
+                .await
+                .is_err());
+        } else {
+            assert_eq!(row["pendingPreparedCoordination"]["baseAttempt"], 0);
+        }
+        return;
+    }
     drop(guard);
     let first = first.await.unwrap();
     assert_eq!(first["alreadyAccepted"], false);
@@ -237,9 +359,133 @@ async fn prepared_issue_activation_reconciles_two_waiting_requests_after_worker_
     assert_eq!(second["attempt"], 1);
     let row = store.stand_in_role_request("test", 7).unwrap().unwrap();
     assert_eq!(row["attempt"], 1);
+    if dynamic {
+        // A retry cannot deliver or overwrite a later, still pending result.
+        handler.store.update_task("test", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(2);
+            link.runtime_handle["standInResultReceipt"] = Value::Null;
+        });
+        let replay = handler
+            .role_delegation_operation(&identity, tool, &duplicate, Some(receipt))
+            .await
+            .unwrap();
+        assert_eq!(replay, second);
+        assert!(
+            handler.local_task_link("test").unwrap().runtime_handle["standInResultReceipt"]
+                .is_null()
+        );
+        assert_eq!(row["intent"]["message"], "Verify the actual API result");
+        assert_eq!(
+            row["intent"]["issueDelegationGrant"]["coordination"]["taskId"],
+            "test"
+        );
+        assert_eq!(row["coordinatedResult"]["receipt"], receipt);
+        assert_eq!(row["root"], "test-root");
+        assert_eq!(
+            handler
+                .local_task_link("test")
+                .unwrap()
+                .thread_id
+                .as_deref(),
+            Some("test-thread")
+        );
+
+        // Cancellation during a cloud lookup invalidates the pending handoff.
+        let parent = handler.local_task_link("issue-chat").unwrap();
+        let settings = store.read_personal_stand_in(7, "mac").unwrap();
+        let recheck =
+            || handler.recheck_pending_issue_result(&store, "test", &row, &parent, &settings);
+        recheck().unwrap();
+        store
+            .request_stand_in_role_cancellation(7, "mac", "issue-chat", "test-root", Some("test"))
+            .unwrap();
+        assert!(recheck().is_err());
+        assert!(handler
+            .role_delegation_operation(&identity, tool, &duplicate, Some(receipt))
+            .await
+            .is_err());
+        return;
+    }
     assert_eq!(row["intent"]["message"], "Run tests after the build");
     assert_eq!(row["preparedCoordination"]["activatedReceipt"], receipt);
     assert!(row["pendingPreparedCoordination"].is_null());
+}
+
+#[tokio::test]
+async fn reassignment_during_launch_wait_invalidates_the_verified_issue() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7}});
+    });
+    let identity = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&identity, "issue-chat")
+        .unwrap();
+    let connection = ConnectionConfig {
+        backend_url: "https://example.invalid".into(),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let branch = json!({"root":"root","ancestors":["issue-chat"]});
+    let intent = json!({"roleId":"tester","sourceTaskId":"issue-chat","sourceDevice":"mac",
+        "targetDevice":"mac","roleDelegation":branch,
+        "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":"root"}});
+    store
+        .reserve_stand_in_role_request("test", 7, "root", &intent, 16)
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "test".into(),
+        status: "done".into(),
+        runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
+            "standInId":"tester","sourceTaskId":"issue-chat","roleDelegation":branch},
+            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}}),
+        ..Default::default()
+    });
+    handler
+        .verify_saved_issue_role_launch("test")
+        .await
+        .unwrap();
+    let gate = handler.task_send_gate("test");
+    let guard = gate.lock().await;
+    let turn = SpawnTurnRequest::new("test".into(), "codex".into(), ExecutionRequest::default());
+    let slots = handler.restore_startup_semaphore.available_permits();
+    let mut permit = None;
+    let launch = handler.verify_issue_role_handoff(&turn, true, &mut permit);
+    tokio::pin!(launch);
+    assert!(futures_util::poll!(launch.as_mut()).is_pending());
+    assert_eq!(handler.restore_startup_semaphore.available_permits(), slots);
+    let project = origin["cloudProjectId"].as_str().unwrap();
+    let issue = origin["loopItemId"].as_str().unwrap();
+    let version = store.get_task(project, issue).unwrap().version;
+    store
+        .update_task(
+            project,
+            issue,
+            serde_json::from_value(json!({"version":version,"assignee_user_id":8})).unwrap(),
+        )
+        .unwrap();
+    drop(guard);
+    let error = launch
+        .await
+        .err()
+        .expect("A stale launch grant must be rejected");
+    assert_eq!(error.code, "permission_denied");
+    assert_eq!(error.message, "Issue is no longer assigned to you");
+    assert_eq!(handler.restore_startup_semaphore.available_permits(), slots);
 }
 
 #[tokio::test]

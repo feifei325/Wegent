@@ -7,6 +7,7 @@ use brz_mysql::{Json, Mysql};
 use serde_json::json;
 
 use super::super::{RuntimeIdentity, project_in_transaction};
+use crate::project_chat_message::runtime_activity_key;
 
 const PROJECT: &str = "late-answer-project";
 const ISSUE: &str = "late-answer-issue";
@@ -31,7 +32,16 @@ pub async fn verify(
     .to_string();
     let execution = mysql.execute("INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,executor_owner_user_id,status,runtime_device_id,runtime_task_id,execution_payload,error_message,version,last_event_seq,attempt_no) VALUES (?,?,7,'completed',?,?,?,'',4,2,1)", (ISSUE,PROJECT,DEVICE,TASK,payload)).await?.last_insert_id as i64;
     let newer = mysql.execute("INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,executor_owner_user_id,status,runtime_device_id,runtime_task_id,execution_payload,error_message) VALUES (?,?,7,'completed',?,?,'{}','')", (ISSUE,PROJECT,DEVICE,TASK)).await?.last_insert_id as i64;
-    mysql.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,trigger_message_id,runtime_device_id,runtime_task_id,status) VALUES (?,?,?,'agent','fixture-agent','Fixture agent','agent_chunk','Finished reply',JSON_OBJECT(),'answer-a',?,?,'completed')", (MESSAGE,PROJECT,ISSUE,DEVICE,TASK)).await?;
+    let key = runtime_activity_key(DEVICE, TASK, "answer-a").expect("late reply identity");
+    mysql
+        .execute(
+            "INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,
+             sender_name,message_type,content,metadata,trigger_message_id,runtime_device_id,
+             runtime_task_id,runtime_activity_key,status) VALUES (?,?,?,'agent','fixture-agent',
+             'Fixture agent','agent_chunk','Finished reply',JSON_OBJECT(),'answer-a',?,?,?,'completed')",
+            (MESSAGE, PROJECT, ISSUE, DEVICE, TASK, key),
+        )
+        .await?;
     for sequence in [1, 3] {
         for variant in [
             "exact",
@@ -68,7 +78,16 @@ async fn verify_app_projection(
         (alias, Json(json!({"spec":{"deviceType":"app","appDeviceId":alias}}))),
     ).await?.last_insert_id;
     let route = format!("app-record-{id}");
-    mysql.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,runtime_device_id,runtime_task_id,status) VALUES (?,?,?,'agent','fixture-agent','Fixture agent','agent_chunk','Start',JSON_OBJECT(),?,?,'streaming')", (message, PROJECT, ISSUE, alias, task)).await?;
+    let key = runtime_activity_key(alias, task, "").expect("streaming activity identity");
+    mysql
+        .execute(
+            "INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,
+             sender_name,message_type,content,metadata,runtime_device_id,runtime_task_id,
+             runtime_activity_key,status) VALUES (?,?,?,'agent','fixture-agent','Fixture agent',
+             'agent_chunk','Start',JSON_OBJECT(),?,?,?,'streaming')",
+            (message, PROJECT, ISSUE, alias, task, key),
+        )
+        .await?;
     let payload = json!({"eventSeq":1,"data":{"delta":" update"}});
     let identity = RuntimeIdentity {
         event_name: "response.output_text.delta",

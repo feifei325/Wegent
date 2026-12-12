@@ -179,6 +179,8 @@ impl RuntimeWorkRpcHandler {
         }
         if !activity {
             request.extra.remove("standInRoleResultRoot");
+            request.extra.remove("standInRoleResultTaskId");
+            request.extra.remove("standInRoleResultAttempt");
         }
         let origin = request.extra.get("origin").cloned().unwrap_or(Value::Null);
         if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(&origin)

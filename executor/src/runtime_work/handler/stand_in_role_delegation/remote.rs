@@ -145,7 +145,7 @@ impl RuntimeWorkRpcHandler {
             if !self.local_task_link(source).is_some_and(|link| {
                 owned_role_task(&link, user, &self.device_id)
                     && !matches!(link.status.as_str(), "archived" | "cancelled")
-                    && prepared_coordination_is_current(&link, &row)
+                    && coordination_is_current(&link, &row)
             }) {
                 store
                     .record_stand_in_role_route_failure(
@@ -471,7 +471,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":true}));
         }
         if !settings["lifecycle"]["status"].is_null()
-            || !prepared_coordination_is_current(&actor, &request)
+            || !coordination_is_current(&actor, &request)
             || (intent["dependsOn"].is_array() && !request["dependencyEvidence"].is_array())
             || (intent["followupRequestId"].is_string() && payload["resumeExistingTask"] != true)
         {
@@ -498,7 +498,9 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await
                 .map_err(|error| log_denial("issue_context", error))?;
-            if request["preparedCoordination"].is_object() {
+            if request["preparedCoordination"].is_object()
+                || request["coordinatedResult"].is_object()
+            {
                 validate_coordination_assignment(&actor, &issue)
                     .map_err(|error| log_denial("issue_context", error))?;
             }

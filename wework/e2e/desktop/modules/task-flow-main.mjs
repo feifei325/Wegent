@@ -15,7 +15,6 @@ import {
   assertCodexFreeDesktopBuild,
   assertCodexFreeDesktopLaunch,
 } from '../../../scripts/lib/codex-free-installation.mjs'
-import { prepareSharedHarnessRuntime } from './bundled-runtime-cache.mjs'
 
 import { tmpdir } from 'node:os'
 import { appendFile } from 'node:fs/promises'
@@ -1467,7 +1466,9 @@ async function main() {
         // while its services start, and finish both operations before teardown.
         const [services, runtime] = await Promise.allSettled([
           servicesReady,
-          prepareSharedHarnessRuntime(process.env.WEWORK_E2E_APP_BIN, resultDir),
+          import('./bundled-runtime-cache.mjs').then(({ prepareSharedHarnessRuntime }) =>
+            prepareSharedHarnessRuntime(process.env.WEWORK_E2E_APP_BIN, resultDir)
+          ),
         ])
         if (services.status === 'rejected') throw services.reason
         if (runtime.status === 'rejected') throw runtime.reason

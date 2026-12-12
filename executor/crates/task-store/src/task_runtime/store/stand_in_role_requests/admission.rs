@@ -2,6 +2,8 @@
 use super::*;
 use rusqlite::Transaction;
 
+mod coordination;
+
 fn delegation_rows(
     tx: &Transaction<'_>,
     user: i64,
@@ -139,6 +141,7 @@ fn validate_prepared_coordination(
     let record = rows.get(source).ok_or_else(invalid)?;
     let prior = &record["intent"];
     if record["attempt"].as_u64().unwrap_or(0) != attempt
+        || cancellation::stopped(tx, user, source, attempt)?
         || (dispatched && !record["taskAddress"].is_object())
         || record["terminalError"].is_string()
         || prior["sourceDevice"] != intent["sourceDevice"]
@@ -162,17 +165,34 @@ pub(super) fn block_prepared_targets(
     attempt: u64,
     targets: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    for target in targets.as_array().into_iter().flatten() {
+    let Some(targets) = targets.as_array() else {
+        return Ok(());
+    };
+    let mut retained = Vec::with_capacity(targets.len());
+    for target in targets {
         if target["triggerAttempt"] != attempt {
+            retained.push(target);
             continue;
         }
-        tx.execute(
+        let removed = tx.execute(
             "UPDATE loop_items SET metadata=json_remove(metadata,'$.pendingPreparedCoordination'),updated_at=?6
              WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2
                AND coalesce(json_extract(metadata,'$.attempt'),0)+1=?3
                AND json_extract(metadata,'$.pendingPreparedCoordination.intent.preparedCoordination.triggerTaskId')=?4
                AND json_extract(metadata,'$.pendingPreparedCoordination.intent.preparedCoordination.triggerAttempt')=?5",
             params![target["taskId"].as_str(), user, target["attempt"].as_u64(), source, attempt, now()],
+        )?;
+        // Activated actions retain their reverse link for replay.
+        if removed == 0 {
+            retained.push(target);
+        }
+    }
+    if retained.len() != targets.len() {
+        tx.execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.preparedTargets',json(?4))
+             WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2
+               AND coalesce(json_extract(metadata,'$.attempt'),0)=?3",
+            params![source, user, attempt, json!(retained).to_string()],
         )?;
     }
     Ok(())
@@ -276,6 +296,7 @@ fn advance_followup(
         "dependencyBounds",
         "preparedCoordination",
         "pendingPreparedCoordination",
+        "coordinatedResult",
         "preparedTargets",
     ] {
         metadata.remove(key);
@@ -284,6 +305,9 @@ fn advance_followup(
     row["intent"]["followupRequestId"] = intent["followupRequestId"].clone();
     let saved = row["intent"].as_object_mut().unwrap();
     saved.remove("repositories");
+    if let Some(grant) = intent.get("issueDelegationGrant") {
+        saved.insert("issueDelegationGrant".into(), grant.clone());
+    }
     if let Some(owner) = intent.get("followupOwnerRequest") {
         saved.insert("followupOwnerRequest".into(), owner.clone());
     }
@@ -299,6 +323,20 @@ fn advance_followup(
         saved.remove("dependsOn");
     }
     Ok(())
+}
+
+fn same_followup_target(saved: &Value, intent: &Value) -> bool {
+    [
+        "requestId",
+        "roleId",
+        "sourceDevice",
+        "sourceTaskId",
+        "sourceRoute",
+        "targetDevice",
+        "roleDelegation",
+    ]
+    .iter()
+    .all(|key| saved[*key] == intent[*key])
 }
 
 fn replayed_followup(
@@ -598,17 +636,7 @@ impl LocalTaskStore {
         if !intent["followupRequestId"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
-            || [
-                "requestId",
-                "roleId",
-                "sourceDevice",
-                "sourceTaskId",
-                "sourceRoute",
-                "targetDevice",
-                "roleDelegation",
-            ]
-            .iter()
-            .any(|key| saved[*key] != intent[*key])
+            || !same_followup_target(saved, intent)
         {
             return Err(TaskRuntimeError::VersionConflict);
         }
@@ -740,6 +768,10 @@ mod tests {
         assert!(!repeated);
         assert_eq!(reserved["attempt"].as_u64().unwrap_or(0), 0);
         assert_eq!(reserved["intent"]["message"], "original");
+        assert!(store
+            .replayed_stand_in_role_followup("test", 7, "build-root", &target)
+            .unwrap()
+            .is_some());
         assert!(reserved["taskAddress"].is_object());
         assert!(reserved["pendingPreparedCoordination"].is_object());
         assert_eq!(
@@ -845,6 +877,11 @@ mod tests {
             .continue_stand_in_role_request("second", 7, "root", &ordinary, Some(0))
             .unwrap();
         assert_eq!(resumed["attempt"], 1);
+        // A replay of the discarded plan must not return the ordinary turn.
+        assert!(matches!(
+            store.replayed_stand_in_role_followup("second", 7, "root", &second),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 use super::*;
 
 mod admission;
+mod cancellation;
 mod ledger;
 mod replica;
 
@@ -20,6 +21,16 @@ fn effective_intent(intent: &Value) -> Value {
 }
 
 impl LocalTaskStore {
+    pub fn issue_role_attempt_stopped(
+        &self,
+        user: i64,
+        id: &str,
+        attempt: u64,
+    ) -> Result<bool, TaskRuntimeError> {
+        let connection = self.connection()?;
+        cancellation::stopped(&connection, user, id, attempt)
+    }
+
     pub fn matching_stand_in_role_request(
         &self,
         id: &str,
@@ -72,11 +83,12 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items
-             WHERE resource_type='stand_in_role_request'
+            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_remote_due
+             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
                AND json_extract(metadata,'$.userId')=?1
                AND json_extract(metadata,'$.intent.sourceDevice')=?2
                AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+               AND json_extract(metadata,'$.resultReceipt') IS NULL
                AND json_extract(metadata,'$.taskAddress') IS NULL
                AND json_extract(metadata,'$.terminalError') IS NULL
                AND (json_type(metadata,'$.preparedCoordination') IS NULL
@@ -104,12 +116,22 @@ impl LocalTaskStore {
         id: &str,
         user: i64,
     ) -> Result<Option<Value>, TaskRuntimeError> {
-        let raw: Option<String> = self.connection()?.query_row(
-            "SELECT metadata FROM loop_items WHERE id=?1 AND resource_type='stand_in_role_request'
+        Ok(self
+            .stand_in_role_request_with_created_at(id, user)?
+            .map(|(row, _)| row))
+    }
+
+    pub fn stand_in_role_request_with_created_at(
+        &self,
+        id: &str,
+        user: i64,
+    ) -> Result<Option<(Value, String)>, TaskRuntimeError> {
+        let row: Option<(String, String)> = self.connection()?.query_row(
+            "SELECT metadata,created_at FROM loop_items WHERE id=?1 AND resource_type='stand_in_role_request'
                AND json_extract(metadata,'$.userId')=?2",
-            params![id,user], |row| row.get(0),
+            params![id,user], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        raw.map(|raw| serde_json::from_str(&raw))
+        row.map(|(raw, created)| serde_json::from_str(&raw).map(|record| (record, created)))
             .transpose()
             .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
     }
@@ -119,6 +141,9 @@ impl LocalTaskStore {
         user: i64,
         ids: &[&str],
     ) -> Result<HashMap<String, Value>, TaskRuntimeError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
         let connection = self.connection()?;
         let mut statement = connection.prepare("SELECT item.id,item.metadata FROM json_each(?1) AS target CROSS JOIN loop_items AS item ON item.id=target.value WHERE target.type='text' AND item.resource_type='stand_in_role_request' AND json_extract(item.metadata,'$.userId')=?2")?;
         let rows = statement.query_map(params![json!(ids).to_string(), user], |row| {
@@ -139,7 +164,7 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
+            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_pending_dispatch WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
                AND json_extract(metadata,'$.intent.sourceDevice')=?1
                AND (json_array_length(metadata,'$.intent.dependsOn')>0
                     OR (json_extract(metadata,'$.intent.sourceRoute') IS NULL
@@ -199,122 +224,6 @@ impl LocalTaskStore {
                 attempt
             ],
         )? == 1)
-    }
-
-    /// Latch cancellation before a queued dispatch can be reconciled again.
-    /// Keep accepted addresses and immutable intents for delivery of the stop.
-    pub fn request_stand_in_role_cancellation(
-        &self,
-        user: i64,
-        device: &str,
-        conversation: &str,
-        root: &str,
-        branch: Option<&str>,
-    ) -> Result<Vec<String>, TaskRuntimeError> {
-        let mut connection = self.connection()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Pending continuations can belong to completed tasks. Cancel the plan
-        // independently of the old result and release its trigger's quota.
-        let mut statement = tx.prepare(
-            "SELECT id,json_extract(metadata,'$.pendingPreparedCoordination') FROM loop_items
-             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
-               AND json_extract(metadata,'$.userId')=?1
-               AND json_extract(metadata,'$.intent.sourceDevice')=?2
-               AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
-               AND json_extract(metadata,'$.root')=?4
-               AND json_type(metadata,'$.pendingPreparedCoordination')='object'
-               AND (?5 IS NULL OR id=?5 OR EXISTS (
-                   SELECT 1 FROM json_each(metadata,'$.intent.roleDelegation.ancestors')
-                    WHERE value=?5 AND type='text'))",
-        )?;
-        let pending = statement
-            .query_map(params![user, device, conversation, root, branch], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
-        for (id, pending) in pending {
-            let pending = serde_json::from_str(&pending)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-            admission::unlink_pending_prepared_target(&tx, user, &id, &pending)?;
-            tx.execute(
-                "UPDATE loop_items SET metadata=json_remove(metadata,'$.pendingPreparedCoordination'),updated_at=?2 WHERE id=?1",
-                params![id, now()],
-            )?;
-        }
-        if branch.is_none() {
-            // Preserve terminal results, but latch group cancellation for future admission.
-            let mut statement = tx.prepare(
-                "UPDATE loop_items SET metadata=json_set(metadata,'$.cancelGroup',json('true')), updated_at=?5
-                  WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
-                    AND json_extract(metadata,'$.userId')=?1
-                    AND json_extract(metadata,'$.intent.sourceDevice')=?2
-                    AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
-                    AND json_extract(metadata,'$.root')=?4
-                    AND (json_extract(metadata,'$.terminalError') IS NOT NULL OR json_extract(metadata,'$.resultReceipt') IS NOT NULL)
-                    AND coalesce(json_extract(metadata,'$.cancelGroup'),0)=0
-                  RETURNING id,coalesce(json_extract(metadata,'$.attempt'),0),json_extract(metadata,'$.preparedTargets')",
-            )?;
-            let rows = statement
-                .query_map(params![user, device, conversation, root, now()], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, u64>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(statement);
-            for (source, attempt, targets) in rows {
-                if let Some(targets) = targets {
-                    let targets = serde_json::from_str(&targets)
-                        .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-                    admission::block_prepared_targets(&tx, user, &source, attempt, &targets)?;
-                }
-            }
-        }
-        let mut statement = tx.prepare(
-            "UPDATE loop_items SET metadata=json_remove(CASE WHEN ?5 IS NULL
-                    THEN json_set(metadata,'$.cancelRequested',json('true'),'$.cancelGroup',json('true'))
-                    ELSE json_set(metadata,'$.cancelRequested',json('true')) END,'$.retryAt'),
-                                     updated_at=?6
-             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
-               AND json_extract(metadata,'$.userId')=?1
-               AND json_extract(metadata,'$.intent.sourceDevice')=?2
-               AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
-               AND json_extract(metadata,'$.root')=?4
-               AND json_extract(metadata,'$.terminalError') IS NULL
-               AND json_extract(metadata,'$.resultReceipt') IS NULL
-               AND (coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
-                    OR (?5 IS NULL AND coalesce(json_extract(metadata,'$.cancelGroup'),0)=0))
-               AND (?5 IS NULL OR id=?5 OR EXISTS (
-                   SELECT 1 FROM json_each(metadata,'$.intent.roleDelegation.ancestors')
-                    WHERE value=?5 AND type='text'))
-             RETURNING id,coalesce(json_extract(metadata,'$.attempt'),0),json_extract(metadata,'$.preparedTargets')",
-        )?;
-        let rows = statement.query_map(
-            params![user, device, conversation, root, branch, now()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )?;
-        let rows = rows.collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
-        let mut cancelled = Vec::with_capacity(rows.len());
-        for (id, attempt, targets) in rows {
-            if let Some(targets) = targets {
-                let targets = serde_json::from_str(&targets)
-                    .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-                admission::block_prepared_targets(&tx, user, &id, attempt, &targets)?;
-            }
-            cancelled.push(id);
-        }
-        tx.commit()?;
-        Ok(cancelled)
     }
 
     pub fn owns_stand_in_role_branch(
@@ -449,8 +358,8 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, i64, u64)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,json_extract(metadata,'$.userId'),coalesce(json_extract(metadata,'$.attempt'),0) FROM loop_items
-             WHERE resource_type='stand_in_role_request'
+            "SELECT id,json_extract(metadata,'$.userId'),coalesce(json_extract(metadata,'$.attempt'),0) FROM loop_items INDEXED BY ix_stand_in_role_cancel_due
+             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
                AND json_extract(metadata,'$.intent.sourceDevice')=?1
                AND json_extract(metadata,'$.intent.targetDevice')=?1
                AND json_extract(metadata,'$.cancelRequested')=1
@@ -580,7 +489,11 @@ impl LocalTaskStore {
         } else {
             ""
         };
-        let details_column = if include_details { ",metadata" } else { "" };
+        let details_column = if include_details {
+            format!(",CASE WHEN EXISTS(SELECT 1 FROM loop_items AS stop WHERE stop.id={} AND stop.resource_type='stand_in_role_turn') THEN json_set(metadata,'$.coordinationCancelled',json('true')) ELSE metadata END",cancellation::CANCELLATION_KEY)
+        } else {
+            String::new()
+        };
         let connection = self.connection()?;
         let mut statement = connection.prepare(&format!(
             "SELECT id,created_at,json_extract(metadata,'$.intent.roleId'),json_extract(metadata,'$.intent.title'),
@@ -628,11 +541,12 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
+            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_outstanding WHERE resource_type='stand_in_role_request'
              AND json_valid(metadata)
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.intent.sourceDevice')=?2
              AND json_extract(metadata,'$.intent.sourceTaskId')=?3
+             AND json_extract(metadata,'$.resultConsumedAttempt') IS NOT coalesce(json_extract(metadata,'$.attempt'),0)
              AND (json_extract(metadata,'$.resultReceipt') IS NULL
                   OR coalesce(json_extract(metadata,'$.resultConsumedReceipt'),'')
                      != json_extract(metadata,'$.resultReceipt'))
@@ -661,22 +575,40 @@ impl LocalTaskStore {
     ) -> Result<usize, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut statement = tx.prepare(
-            "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?5),updated_at=?6
+        // A known child must be an exact primary-key lookup. Only historical
+        // callbacks without the task ID need to identify a child by receipt.
+        let selector = if child.is_some() {
+            "id=?4"
+        } else {
+            "json_extract(metadata,'$.resultReceipt')=?5"
+        };
+        let mut statement = tx.prepare(&format!(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?5,
+                   '$.resultConsumedAttempt',coalesce(json_extract(metadata,'$.attempt'),0)),updated_at=?6
              WHERE resource_type='stand_in_role_request'
                AND json_valid(metadata)
                AND json_extract(metadata,'$.userId')=?1
                AND json_extract(metadata,'$.intent.sourceDevice')=?2
                AND json_extract(metadata,'$.intent.sourceTaskId')=?3
-               AND ((?4 IS NOT NULL AND id=?4)
-                    OR json_extract(metadata,'$.resultReceipt')=?5)
+               AND {selector}
+               AND (?7 IS NULL OR coalesce(json_extract(metadata,'$.attempt'),0)=?7)
+               AND ((?7 IS NOT NULL AND json_extract(metadata,'$.intent.sourceRoute') IS NULL)
+                    OR json_extract(metadata,'$.resultReceipt')=?5 OR json_extract(metadata,'$.pendingResult.resultId')=?5)
              RETURNING id,coalesce(json_extract(metadata,'$.attempt'),0),json_extract(metadata,'$.preparedTargets'),
                CASE WHEN json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL AND
                (json_extract(metadata,'$.resultReceipt')=?5 OR json_extract(metadata,'$.pendingResult.resultId')=?5) THEN 1 ELSE 0 END",
-        )?;
+        ))?;
         let rows = statement
             .query_map(
-                params![user, device, parent, child, receipt, now()],
+                params![
+                    user,
+                    device,
+                    parent,
+                    child,
+                    receipt,
+                    now(),
+                    expected_attempt
+                ],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -688,6 +620,28 @@ impl LocalTaskStore {
             )?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
+        // Older relays can finish the parent turn before the remote receipt has
+        // reached this store. Remember its identity only. It cannot settle a
+        // generation or discard a plan until the actual remote receipt matches.
+        if rows.is_empty()
+            && expected_attempt.is_none()
+            && child.is_some()
+            && receipt.starts_with("stand-in-role-result:")
+        {
+            let early = tx.execute(
+                "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?5),updated_at=?6
+                 WHERE id=?4 AND resource_type='stand_in_role_request' AND json_valid(metadata)
+                   AND json_extract(metadata,'$.userId')=?1
+                   AND json_extract(metadata,'$.intent.sourceDevice')=?2
+                   AND json_extract(metadata,'$.intent.sourceTaskId')=?3
+                   AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+                   AND json_extract(metadata,'$.resultReceipt') IS NULL
+                   AND json_extract(metadata,'$.pendingResult.resultId') IS NULL",
+                params![user, device, parent, child, receipt, now()],
+            )?;
+            tx.commit()?;
+            return Ok(early);
+        }
         for (id, attempt, targets, remote_receipt_matches) in &rows {
             if expected_attempt == Some(*attempt) || *remote_receipt_matches {
                 if let Some(targets) = targets {
@@ -708,7 +662,7 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
+            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_remote_due WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.intent.sourceDevice')=?2
              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL

@@ -100,6 +100,25 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        self.with_locked_delegation_command(
+            actor,
+            caller_command,
+            requires_owner_message,
+            operation,
+        )
+    }
+
+    // The caller holds the turn queue for the duration of a scoped admission.
+    pub(super) fn with_locked_delegation_command<T>(
+        &self,
+        actor: &RuntimeTaskLink,
+        caller_command: Option<&str>,
+        requires_owner_message: bool,
+        operation: impl FnOnce() -> Result<T, TaskRuntimeError>,
+    ) -> Result<T, AppIpcError> {
+        let owner = supports_role_delegation(&actor.runtime_handle["origin"]);
+        let scoped = supports_issue_role_delegation(&actor.runtime_handle["origin"])
+            || supports_task_derivation(&actor.runtime_handle["origin"]);
         let _lifecycle = (owner || scoped).then(|| {
             self.stand_in_lifecycle_gate
                 .lock()
@@ -281,8 +300,17 @@ impl RuntimeWorkRpcHandler {
         let task_root = saved["root"].as_str().ok_or_else(denied)?;
         let later_message = task_root != request_root;
         let prepared = input["preparedCoordination"].is_object();
-        let requires_owner_message = later_message || prepared;
-        if !matches_delegation_command(actor, caller_command, requires_owner_message) {
+        let issue = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
+        let dynamic = issue
+            && later_message
+            && !prepared
+            && actor.runtime_handle["executionRequest"]["standInRoleResultRoot"] == request_root;
+        let requires_owner_message = (later_message && !dynamic) || prepared;
+        if !matches_delegation_command(actor, caller_command, requires_owner_message)
+            || (issue
+                && requires_owner_message
+                && !issue_scope::trusted_issue_dispatch(actor, caller_command))
+        {
             return Err(denied());
         }
         branch["root"] = json!(task_root);
@@ -298,6 +326,15 @@ impl RuntimeWorkRpcHandler {
                 "role_device_changed",
                 "The specialist has moved to another device",
             ));
+        }
+        if issue && role["id"] != "@primary" {
+            if dynamic {
+                let binding = issue_scope::result_task_grant(actor, id, &intent)?;
+                issue_scope::bind_task_grant(&mut intent, user, source, task_root, binding)?;
+            } else if let Some(binding) = issue_scope::trusted_task_grant(actor, caller_command, id)
+            {
+                issue_scope::bind_task_grant(&mut intent, user, source, task_root, binding)?;
+            }
         }
         intent["followupRequestId"] = input["requestId"].clone();
         intent["requestBrief"] = input["requestBrief"].clone();
@@ -342,6 +379,11 @@ impl RuntimeWorkRpcHandler {
             if !self.role_grant_is_authorized(actor, &intent) {
                 return Err(denied());
             }
+        }
+        if dynamic {
+            return self
+                .continue_issue_result(store, actor, caller_command, &saved, &intent, processing)
+                .await;
         }
         let lookup = || store.replayed_stand_in_role_followup(id, user, &request_root, &intent);
         // A cross-request replay can bind the old receipt to this new request.

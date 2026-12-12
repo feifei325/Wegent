@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { createIssueRepositoryStory, siteCommand } from './stand-in-issue-repositories.mjs'
+import { collectCleanupErrors } from './cleanup.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { standInRoleFixture } from './stand-in-role-fixture.mjs'
+import { updateIssueAssistantDefinitions } from './stand-in-role-device-change.mjs'
 import { accountCommandResult } from './account-auth-command.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
@@ -42,6 +47,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
     { key: 'remote', roleId: remoteRoleId, coordinationRuns: 0 },
   ]
   const [local, remote] = branches
+  const integration = createIssueRepositoryStory(local)
   const branchText = (text, branch) => `${text} (${branch.key})`
   const all = predicate => branches.every(predicate)
   const devPrompt = branch =>
@@ -52,6 +58,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
   let active = false
 
   return {
+    prepareRepositories: integration.prepare,
     handleModel({ body, response, reply, input, userMessages, latestUserText }) {
       if (!active) return false
       const has = id => requestContainsToolOutput(body, id)
@@ -83,8 +90,8 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
           )
         )
       }
-      const forBranches = (prefix, args) =>
-        branches.map(branch => ({ id: `${prefix}-${branch.key}`, args: args(branch) }))
+      const forBranches = (prefix, args, targets = branches) =>
+        targets.map(branch => ({ id: `${prefix}-${branch.key}`, args: args(branch) }))
       const dispatch = (prefix, title, message) =>
         forBranches(prefix, branch => ({
           roleId: branch.roleId,
@@ -92,18 +99,41 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
           title,
           message: message(branch),
         }))
-      const prepare = (prefix, trigger, message) =>
-        forBranches(prefix, branch => ({
-          roleId: branch.roleId,
-          requestId: `${prefix}-${branch.key}`,
-          taskId: branch.taskId,
-          prepareAfterTaskId: trigger(branch),
-          message: branchText(message, branch),
-        }))
+      const prepare = (prefix, trigger, message, targets = branches) =>
+        forBranches(
+          prefix,
+          branch => ({
+            roleId: branch.roleId,
+            requestId: `${prefix}-${branch.key}`,
+            taskId: branch.taskId,
+            prepareAfterTaskId: trigger(branch),
+            message: branchText(message, branch),
+          }),
+          targets
+        )
       const complete = calls => calls.every(({ id }) => has(id))
       const completedResult =
         latestUserText.includes('Wework delegated task result:') ||
         latestUserText.includes('A specialist task on another device has finished.')
+
+      if (stage === 'integration') {
+        return integration.handleModel({
+          body,
+          response,
+          reply,
+          latestUserText,
+          completedResult,
+          has,
+          result,
+          single,
+          say,
+          parent,
+          sendCalls,
+          onReport: report => {
+            lastReport = report
+          },
+        })
+      }
 
       if (completedResult) {
         if (skipTrigger && latestUserText.includes(skipTrigger)) {
@@ -117,6 +147,10 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
             assert.ok(
               !tasks.some(task => task.taskId === remote.taskId),
               'Cancelling a completed remote branch must invalidate its pending plan'
+            )
+            assert.ok(
+              !tasks.some(task => task.taskId === local.triggerId),
+              'Cancelling a completed local branch must invalidate its pending plan'
             )
             skipFinished = true
             say(SKIP_DONE)
@@ -140,7 +174,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
             assert.ok(
               tasks.some(row => row.taskId === trigger.taskId && row.attempt === trigger.attempt)
             )
-            // Issue both activation requests before observing either result.
+            // Send duplicate activation calls and verify that one returns a replay.
             sendCalls('activate_prepared_role_task', calls)
           } else {
             const receipts = calls.slice(0, 2).map(({ id }) => result(id))
@@ -156,35 +190,46 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         }
         const branch = branches.find(item => item.taskId && latestUserText.includes(item.taskId))
         if (branch) {
+          const conclusion = {
+            initial: DEV_RESULT,
+            coordination: COORDINATE_DONE,
+            resume: RESUME_DONE,
+          }[stage]
+          assert.ok(conclusion, 'The optional continuation must not report a result')
+          const expected = branchText(conclusion, branch)
+          const read = `delegated-read-${stage}-${branch.key}`
+          if (branch === remote) {
+            assert.ok(
+              latestUserText.includes(expected),
+              'The relayed result must contain the native specialist conclusion'
+            )
+          } else if (!has(read)) {
+            single('read_task', read, { taskId: branch.taskId })
+            return true
+          } else {
+            const completed = result(read)
+            assert.equal(completed.taskId, branch.taskId)
+            assert.ok(
+              completed.messages.some(
+                message =>
+                  message.role === 'assistant' &&
+                  message.status === 'done' &&
+                  message.content === expected
+              ),
+              'The Issue must read the completed specialist turn before reporting its result'
+            )
+          }
           if (stage === 'resume') {
             assert.equal(branch.resumedOrdinary, true)
             branch.resumeReported = true
-            say(branchText(RESUME_DONE, branch))
           } else if (stage === 'coordination') {
             assert.equal(branch.coordinationRuns, 1)
             branch.coordinationReported = true
-            say(branchText(COORDINATE_DONE, branch))
           } else {
             assert.equal(branch.devExecVerified, true)
-            const read = `delegated-read-${branch.key}`
-            const expected = branchText(DEV_RESULT, branch)
-            if (branch === remote) {
-              assert.ok(
-                latestUserText.includes(expected),
-                'The relayed result must contain the native specialist conclusion'
-              )
-            } else if (!has(read)) {
-              single('read_task', read, { taskId: branch.taskId })
-              return true
-            } else {
-              assert.ok(
-                readMcpToolOutput(body, read).includes(expected),
-                'The Issue must read the real specialist result'
-              )
-            }
             branch.initialReported = true
-            say(branchText(DELEGATED_PUBLIC, branch))
           }
+          say(stage === 'initial' ? branchText(DELEGATED_PUBLIC, branch) : expected)
           return true
         }
         if (parent && latestUserText.includes(parent)) {
@@ -275,9 +320,11 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
             say(branchText(DEV_RESULT, branch))
           } else {
             const command =
-              process.platform === 'win32'
-                ? "Write-Output 'SPECIALIST_EXEC_OK'"
-                : "printf 'SPECIALIST_EXEC_OK'"
+              branch === local
+                ? siteCommand
+                : process.platform === 'win32'
+                  ? "Write-Output 'SPECIALIST_EXEC_OK'"
+                  : "printf 'SPECIALIST_EXEC_OK'"
             branch.heldDevTool = selectShellToolCommand(body, command, undefined)
             branch.heldDevTool.arguments.login = false
             branch.heldDev = response
@@ -324,12 +371,20 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
           const created = result(build)
           assert.equal(created.accepted, true)
           skipTrigger = created.taskId
-          const plans = prepare('optional-prepare', () => skipTrigger, SKIP_TEST)
+          // Keep the original local plan selectable but unchosen. Use the completed
+          // local build for a separate cancellation without launching another task.
+          const targets = [
+            ...branches,
+            { key: 'local-build', roleId: local.roleId, taskId: local.triggerId, attempt: 0 },
+          ]
+          const plans = prepare('optional-prepare', () => skipTrigger, SKIP_TEST, targets)
           if (!complete(plans)) sendCalls('delegate_role_task', plans)
           else {
-            branches.forEach((branch, i) => {
+            targets.forEach((branch, i) => {
               const prepared = result(plans[i].id)
               assert.equal(prepared.accepted, true)
+              assert.equal(prepared.taskId, branch.taskId)
+              assert.equal(prepared.status, 'waiting_for_dependencies')
               assert.equal(prepared.attempt, branch.attempt + 1)
             })
             skipPrepared = true
@@ -358,6 +413,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
       }
       if (latestUserText.includes(DELEGATED_ISSUE)) {
         const calls = dispatch('issue-dev-branch', '实现并验证变更', devPrompt)
+        calls[0].args.repositories = integration.siteRepositories()
         if (!has('delegated-directory')) single('list_delegate_roles', 'delegated-directory')
         else if (!complete(calls)) {
           const { roles } = result('delegated-directory')
@@ -368,6 +424,11 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
               `All enabled assistants must be delegatable without a whitelist: ${JSON.stringify(roles)}`
             )
             assert.ok(typeof role.responsibilities === 'string' && role.responsibilities.length > 0)
+            if (branch === local) {
+              assert.equal(role.workspace?.executionMode, 'git_worktree')
+              assert.equal(role.workspace?.selectionSupported, true)
+              assert.equal(role.workspace?.roots.length, 2)
+            }
           }
           sendCalls('delegate_role_task', calls)
         } else {
@@ -382,6 +443,61 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
       }
       return false
     },
+    async verifyOnDevice({ environment, device, ...context }) {
+      const { user, request, rpc } = context
+      const userId = user.id
+      assert.equal(device.status, 'online')
+      await withCloudRuntimeRequest(environment, async call => {
+        const remoteRpc = (method, params) => call(method, params, device.device_id)
+        const identity = await remoteRpc('runtime.stand_in.device_identity', {})
+        assert.ok(identity.backendDeviceId)
+        assert.notEqual(identity.backendDeviceId, context.appDevice)
+        const catalog = await remoteRpc('runtime.runner.catalog', {})
+        const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
+        assert.ok(model, 'The remote specialist needs its native model')
+        const role = {
+          ...standInRoleFixture(identity.deviceId, remoteRoleId),
+          name: '远端开发助理',
+          enabled: true,
+          model,
+          taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
+          prompt: 'Handle implementation and verification tasks.',
+        }
+        const route = { ...role, executionDeviceId: identity.backendDeviceId }
+        const updateRemote = async updateRoles => {
+          const settings = await remoteRpc('runtime.stand_in.personal.get', { userId })
+          await remoteRpc('runtime.stand_in.personal.save', {
+            userId,
+            settings: { ...settings, roles: updateRoles(settings.roles) },
+          })
+        }
+        const saveRoute = async route => {
+          const { version } = await rpc('runtime.stand_in.personal.get', { userId })
+          await rpc('runtime.stand_in.personal.save', {
+            userId,
+            delegationRoute: { roleId: role.id, version, route },
+          })
+        }
+        const cleanups = []
+        const errors = []
+        try {
+          await updateIssueAssistantDefinitions(request, [route])
+          cleanups.push(() => updateIssueAssistantDefinitions(request, [], [role.id]))
+          await updateRemote(roles => [...roles, role])
+          cleanups.push(() => updateRemote(roles => roles.filter(row => row.id !== role.id)))
+          await saveRoute(route)
+          cleanups.push(() => saveRoute(null))
+          cleanups.push(() => this.cleanup())
+          await this.verify({ ...context, remoteRpc, remoteDevice: identity.backendDeviceId })
+        } catch (error) {
+          errors.push(error)
+        }
+        // Keep the relay connected until both Executors have restored their settings.
+        errors.push(...(await collectCleanupErrors(cleanups.reverse())))
+        if (errors.length === 1) throw errors[0]
+        if (errors.length) throw new AggregateError(errors, 'Issue delegation fixture failed')
+      })
+    },
     async verify({
       control,
       reply,
@@ -389,6 +505,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
       remoteRpc,
       localDevice,
       remoteDevice,
+      resultDir,
       appDevice,
       request,
       until,
@@ -444,6 +561,13 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
           description
         )
       const roleMainTaskId = `stand-in-chat-${user.id}-role-${roleId}`
+      // Wait on the real tool outputs before timing the separate result relay and main chat report.
+      const waitForSpecialists = (ready, description) =>
+        until(
+          () => branches.filter(branch => !ready(branch)).map(branch => branch.key),
+          pending => pending.length === 0,
+          description
+        )
       const waitForReport = (text, description) =>
         until(
           async () => {
@@ -480,6 +604,10 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         branch.heldDev = null
         branch.heldDevTool = null
       }
+      await waitForSpecialists(
+        branch => branch.devExecVerified,
+        'Wait for the local and remote specialist shell outputs'
+      )
       await waitForReport(
         REPORT_SUMMARY,
         'Report both specialist results to the owning assistant main chat'
@@ -560,6 +688,10 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         reply(branch.heldBuild, [assistantMessage(branchText(COORDINATE_EVIDENCE, branch))])
         branch.heldBuild = undefined
       }
+      await waitForSpecialists(
+        branch => branch.coordinationRuns === 1,
+        'Run both specialist continuations with their verified prerequisite results'
+      )
       await waitForReport(
         COORDINATE_REPORT,
         'Report both activated continuations before the optional case'
@@ -580,20 +712,23 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
       await until(
         () => Promise.resolve(skipPrepared && Boolean(heldSkip)),
         Boolean,
-        'Both optional continuations must be registered while their shared trigger runs'
+        'All optional continuations must be registered while their shared trigger runs'
       )
-      const cancelled = await rpc('runtime.stand_in.role_task.cancel', {
-        userId: user.id,
-        taskId: parent,
-        root: remote.root,
-        branchTaskId: remote.taskId,
-      })
-      assert.equal(cancelled.accepted, true)
-      assert.deepEqual(
-        cancelled.taskIds,
-        [],
-        'Cancelling the plan must preserve the completed remote attempt'
-      )
+      const localBuild = coordinated.find(row => row.taskId === local.triggerId)
+      for (const target of [remote, localBuild]) {
+        const cancelled = await rpc('runtime.stand_in.role_task.cancel', {
+          userId: user.id,
+          taskId: parent,
+          root: target.root,
+          branchTaskId: target.taskId,
+        })
+        assert.equal(cancelled.accepted, true)
+        assert.deepEqual(
+          cancelled.taskIds,
+          [],
+          `Cancelling the plan must preserve the completed attempt on ${target.taskId}`
+        )
+      }
       reply(heldSkip, [assistantMessage('The optional build completed successfully.')])
       heldSkip = undefined
       await waitForReport(
@@ -601,6 +736,9 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         'Unselected and cancelled plans must not block the Issue completion report'
       )
       const afterSkip = await readBranches()
+      const preservedBuild = afterSkip.find(row => row.taskId === localBuild.taskId)
+      assert.equal(preservedBuild.status, 'done')
+      assert.equal(preservedBuild.attempt, 0)
       for (const branch of branches) {
         const row = afterSkip.find(row => row.taskId === branch.taskId)
         assert.equal(row.attempt, branch.attempt)
@@ -611,6 +749,10 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         assert.equal(task.runtimeHandle.lastTurnId, branch.resumedTask.runtimeHandle.lastTurnId)
       }
       await sendOwner(RESUME_REQUEST, 'resume')
+      await waitForSpecialists(
+        branch => branch.resumedOrdinary,
+        'Run the ordinary continuation in both original specialist sessions'
+      )
       await waitForReport(
         RESUME_REPORT,
         'Report both ordinary continuations before the next scenario'
@@ -627,6 +769,17 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         assert.equal(row.attempt, branch.attempt + 1)
         assert.equal(row.status, 'done')
       }
+      await integration.verify({
+        sendOwner,
+        waitForReport,
+        until,
+        readBranches,
+        rpc,
+        resultDir,
+        project,
+        issue,
+        parent,
+      })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${roleId}"]`)
@@ -658,6 +811,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
     },
     cleanup() {
       active = false
+      integration.cleanup()
       for (const branch of branches) {
         branch.heldDev?.destroy()
         branch.heldDev = null
