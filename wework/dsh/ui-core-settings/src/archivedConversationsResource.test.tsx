@@ -61,6 +61,29 @@ test('publishes runtime archives without waiting for the independent harness sou
   expect(result.current.loading).toBe(false)
 })
 
+test('coalesces archive notifications and retains the independent harness rows', async () => {
+  harness.mockResolvedValue([session])
+  const { resource, result, list, unmount } = setup()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  const pending = deferred<{ items: (typeof archivedItem)[] }>()
+  const last = archivedItemAt(2)
+  list.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [last] })
+  await act(async () => {
+    const refresh = resource.refreshRuntime()
+    await Promise.resolve()
+    for (let index = 0; index < 20; index++) void resource.refreshRuntime()
+    expect(list).toHaveBeenCalledTimes(2)
+    pending.resolve({ items: [] })
+    await refresh
+  })
+  expect(result.current.items.map(item => item.taskId)).toEqual([last.taskId, session.session_id])
+  expect(list).toHaveBeenCalledTimes(3)
+  expect(harness).toHaveBeenCalledOnce()
+  unmount()
+  await resource.refreshRuntime()
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
 test('retains valid runtime rows when the harness read fails and recovers on retry', async () => {
   harness.mockRejectedValueOnce(new Error('Harness inventory failed'))
   const { result, resource, list } = setup()

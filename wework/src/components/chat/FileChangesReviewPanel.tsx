@@ -1,7 +1,8 @@
 import { formatOperationError } from '@/lib/operation-error'
 import type { GitPatchAction } from '@/api/environment'
 import { PierreCodeProvider } from '@/components/code/PierreCodeProvider'
-import { createTransientFeedback } from '@/components/common/transientFeedback'
+import { RefreshButton } from '@/components/common/RefreshButton'
+import { useTransientFlag } from '@/components/common/transientFeedback'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -24,12 +25,11 @@ import {
   GitBranch,
   GitCompareArrows,
   ListCollapse,
-  RefreshCw,
   Rows3,
   WrapText,
 } from 'lucide-react'
 import type { CSSProperties, RefObject } from 'react'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { FileChangesPatchDiff } from './FileChangesPatchDiff'
 import { DiffCommentComposer, ReviewPatchActionButton } from './fileChangesReviewInteractions'
 import { ReviewFileTree } from './FileChangesReviewTree'
@@ -44,12 +44,12 @@ import {
 import { getDiffStats, parseUnifiedDiff, type DiffFileSection } from './parseUnifiedDiff'
 
 const COPY_FEEDBACK_DURATION_MS = 1500
-const REFRESH_FEEDBACK_DURATION_MS = 600
 
 interface FileChangesReviewPanelProps {
   loading: boolean
   diff: string
   error?: string
+  refreshError?: string
   className?: string
   reviewTitle?: string
   defaultFileTreeVisible?: boolean
@@ -58,7 +58,7 @@ interface FileChangesReviewPanelProps {
   focusFilePath?: string
   reviewMode?: 'branch' | 'unstaged' | 'staged' | 'commit' | 'previous-turn'
   viewOptions?: FileChangesReviewViewOption[]
-  onRefresh?: () => void
+  onRefresh?: () => Promise<void>
   onOpenSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyPatch?: (action: GitPatchAction, patch: string) => Promise<void>
   onAddCodeComment?: (context: CodeCommentContext) => void
@@ -79,6 +79,7 @@ export function FileChangesReviewPanel({
   loading,
   diff,
   error,
+  refreshError,
   className,
   reviewTitle,
   defaultFileTreeVisible = true,
@@ -120,12 +121,8 @@ export function FileChangesReviewPanel({
   const [actionError, setActionError] = useState<string | null>(null)
   const [commentSelection, setCommentSelection] = useState<DiffCommentSelection | null>(null)
   const [comment, setComment] = useState('')
-  // Kept here rather than in the toolbar, which unmounts while a refresh reloads the diff.
   const [gitApplyCommandCopied, showGitApplyCommandCopied] =
     useTransientFlag(COPY_FEEDBACK_DURATION_MS)
-  const [refreshFeedbackActive, showRefreshFeedback] = useTransientFlag(
-    REFRESH_FEEDBACK_DURATION_MS
-  )
   const diffLinesRef = useRef<HTMLDivElement>(null)
 
   const { sections, diffStats } = useMemo(() => {
@@ -169,9 +166,8 @@ export function FileChangesReviewPanel({
     [focusFilePath, scrollToSection, sections]
   )
 
-  const focusScrollRequest = useMemo(() => ({ focusFilePath, sections }), [focusFilePath, sections])
-  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusScrollRequest, {
-    enabled: focusSectionIndex >= 0,
+  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusFilePath, {
+    enabled: focusSectionIndex >= 0 && selectedPathIndex < 0,
     block: 'start',
     behavior: 'instant',
     animationFrame: true,
@@ -219,13 +215,6 @@ export function FileChangesReviewPanel({
       .then(showGitApplyCommandCopied, () => undefined)
   }
 
-  const refresh = onRefresh
-    ? () => {
-        showRefreshFeedback()
-        onRefresh()
-      }
-    : undefined
-
   return (
     // Keep the highlighter alive across loading and refresh, and start it while the diff is fetched.
     <PierreCodeProvider>
@@ -257,9 +246,7 @@ export function FileChangesReviewPanel({
               hunksCollapsed={hunksCollapsed}
               fileTreeVisible={fileTreeVisible}
               diffStyle={diffStyle}
-              canRefresh={Boolean(onRefresh)}
-              refreshing={refreshFeedbackActive}
-              onRefresh={refresh}
+              onRefresh={onRefresh}
               onToggleWrap={() => setWrapLines(value => !value)}
               onToggleHunks={() => setHunksCollapsed(value => !value)}
               onToggleFileTree={() => setFileTreeVisible(value => !value)}
@@ -269,13 +256,13 @@ export function FileChangesReviewPanel({
               gitApplyCommandCopied={gitApplyCommandCopied}
               onCopyGitApplyCommand={copyGitApplyCommand}
             />
-            {actionError ? (
+            {refreshError || actionError ? (
               <p
                 role="alert"
                 data-testid="file-changes-review-action-error"
                 className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive wework:border-red-200 wework:bg-red-50 wework:text-red-700"
               >
-                {actionError}
+                {refreshError ?? actionError}
               </p>
             ) : null}
             <div
@@ -360,6 +347,9 @@ export function FileChangesReviewPanel({
   )
 }
 
+const toolbarButtonClass =
+  'flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-text-secondary transition-colors hover:bg-muted hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40'
+
 function ReviewToolbar({
   title,
   branchName,
@@ -371,8 +361,6 @@ function ReviewToolbar({
   hunksCollapsed,
   fileTreeVisible,
   diffStyle,
-  canRefresh,
-  refreshing,
   onRefresh,
   onToggleWrap,
   onToggleHunks,
@@ -391,9 +379,7 @@ function ReviewToolbar({
   hunksCollapsed: boolean
   fileTreeVisible: boolean
   diffStyle: 'unified' | 'split'
-  canRefresh: boolean
-  refreshing: boolean
-  onRefresh?: () => void
+  onRefresh?: () => Promise<void>
   onToggleWrap: () => void
   onToggleHunks: () => void
   onToggleFileTree: () => void
@@ -445,13 +431,11 @@ function ReviewToolbar({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <ToolbarButton
+          <RefreshButton
             testId="refresh-review-diff-button"
             label={t('file_changes.actions.refresh')}
-            onClick={onRefresh}
-            disabled={!canRefresh}
-            icon={RefreshCw}
-            iconClassName={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined}
+            className={toolbarButtonClass}
+            onRefresh={onRefresh}
           />
           <ToolbarButton
             testId="toggle-file-tree-button"
@@ -533,7 +517,6 @@ function ToolbarButton({
   disabled,
   pressed,
   icon: Icon,
-  iconClassName,
 }: {
   testId: string
   label: string
@@ -541,7 +524,6 @@ function ToolbarButton({
   disabled?: boolean
   pressed?: boolean
   icon: typeof FileText
-  iconClassName?: string
 }) {
   return (
     <ControlButton
@@ -553,24 +535,11 @@ function ToolbarButton({
       aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
-      className={cn(
-        'flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-text-secondary transition-colors hover:bg-muted hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40',
-        pressed && 'border-border bg-muted text-text-primary'
-      )}
+      className={cn(toolbarButtonClass, pressed && 'border-border bg-muted text-text-primary')}
     >
-      <Icon className={cn('h-4 w-4', iconClassName)} />
+      <Icon className="h-4 w-4" />
     </ControlButton>
   )
-}
-
-function useTransientFlag(durationMs: number) {
-  const feedback = useMemo(() => createTransientFeedback(durationMs), [durationMs])
-  const active = useSyncExternalStore(
-    feedback.subscribe,
-    feedback.getSnapshot,
-    feedback.getServerSnapshot
-  )
-  return [active, feedback.show] as const
 }
 
 function AllDiffSections({

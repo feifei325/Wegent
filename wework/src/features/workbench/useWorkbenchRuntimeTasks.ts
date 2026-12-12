@@ -63,6 +63,7 @@ import {
 } from './runtimeConversationCache'
 import { archiveRuntimeTaskAddresses, findFailedRuntimeTaskArchive } from './runtimeTaskArchive'
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
+import { notifyWorkbenchArchivesChanged } from './workbenchCloudDataEvents'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { projectRuntimePaneTranscript } from './runtimeTaskLifecycle/projection'
 
@@ -327,14 +328,15 @@ export function useWorkbenchRuntimeTasks({
           failed: !result.response,
         })
       )
-      const archivedAddresses = [
-        ...localFailedTargets,
-        ...archiveResults.flatMap(result => (result.response?.accepted ? [result.address] : [])),
-      ]
+      const acceptedAddresses = archiveResults.flatMap(result =>
+        result.response?.accepted ? [result.address] : []
+      )
+      const archivedAddresses = [...localFailedTargets, ...acceptedAddresses]
       if (archivedAddresses.length > 0) {
         archivedAddresses.forEach(archiveRuntimeConversation)
         archivedAddresses.forEach(address => logRuntimeQueueStage(address, 'queue-archive-evicted'))
         markRuntimeTasksArchived(archivedAddresses)
+        if (acceptedAddresses.length > 0) notifyWorkbenchArchivesChanged()
         const cleanupFailures = archiveResults.filter(result => result.response?.cleanupError)
         if (cleanupFailures.length > 0) {
           dispatch({

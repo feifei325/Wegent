@@ -2,17 +2,11 @@ import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
 import type { EnvironmentDiffMode } from '@/api/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 
-export interface DesktopReviewState {
+export interface DesktopReviewState extends DesktopReviewMetadata {
   loading: boolean
   diff: string
   error?: string
-  reviewTitle?: string
-  reviewMode?: DesktopReviewMode
-  defaultFileTreeVisible?: boolean
-  branchName?: string
-  targetBranchName?: string
-  focusFilePath?: string
-  sourceSubtaskId?: string
+  refreshError?: string
   reloadDiff?: () => Promise<string>
 }
 

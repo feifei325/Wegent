@@ -7,7 +7,12 @@ type WorkspaceCodeView = CodeViewHandle<undefined, undefined>
 
 function selectedEditorText(editor: WorkspaceEditor): string | null {
   const selection = editor.getViewState().selections?.[0]
-  if (!selection) return null
+  if (
+    !selection ||
+    (selection.start.line === selection.end.line &&
+      selection.start.character === selection.end.character)
+  )
+    return null
   const text = editor.getText()
   const lines = text.split('\n')
   const offset = (position: { line: number; character: number }) =>
@@ -35,7 +40,8 @@ export function createWorkspaceCodeEditorPort(path: string) {
       return
     }
     pendingFocus = false
-    target.focus()
+    // CodeView owns the viewport. Focusing its newly attached virtual rows must not scroll them.
+    target.focus({ preventScroll: true })
   }
   const setEditor = (next: WorkspaceEditor | null) => {
     content?.removeAttribute('data-testid')
@@ -53,7 +59,9 @@ export function createWorkspaceCodeEditorPort(path: string) {
     const rect = nativeSelection?.rangeCount
       ? nativeSelection.getRangeAt(0).getBoundingClientRect()
       : null
-    publishSelectedTextSelection(source, editor ? selectedEditorText(editor) : null, rect)
+    // Pierre can retain a range with no visible anchor while the editor is being rebound.
+    const text = editor && rect && rect.height > 0 ? selectedEditorText(editor) : null
+    publishSelectedTextSelection(source, text, rect)
   }
   const reveal = () => {
     const { lineStart, lineEnd } = lineTarget ?? {}

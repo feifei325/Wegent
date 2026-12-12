@@ -20,6 +20,38 @@ function entry(path: string): WorkspaceFileEntry {
   return { path, name: file(path).name, isDirectory: false, size: path.length }
 }
 
+test('refresh only keeps the current document for a known, unchanged revision', async () => {
+  const path = '/repo/preview.txt'
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { common: {} } } })
+  let response = { ...file(path, 'one'), editable: false, revision: '' }
+  const source = createFileWorkspacePanelState(
+    { deviceId: 'device', path: '/repo', source: 'project' },
+    {
+      listWorkspaceEntries: async (_device, path) => ({ path, entries: [] }),
+      readWorkspaceTextFile: async () => response,
+    }
+  )
+  const unsubscribe = source.subscribe(() => {}, { t: i18n.getFixedT('en', 'common') })
+  const refresh = async (next: WorkspaceTextFileResponse) => {
+    response = next
+    source.refreshFile()
+    await waitFor(() => expect(source.getSnapshot().previewLoading).toBe(false))
+  }
+  try {
+    source.selectFile(entry(path))
+    await waitFor(() => expect(source.getSnapshot().preview?.content).toBe('one'))
+    await refresh({ ...response, content: 'two' })
+    expect(source.getSnapshot().editedContent).toBe('two')
+    await refresh({ ...response, revision: 'v2' })
+    const version = source.getSnapshot().loadVersion
+    await refresh({ ...response, modifiedAt: '2026-12-12T00:00:00Z' })
+    expect(source.getSnapshot().loadVersion).toBe(version)
+  } finally {
+    unsubscribe()
+  }
+})
+
 test('opens the latest selection after saving while an earlier read finishes', async () => {
   const first = '/repo/first.txt'
   const earlier = '/repo/earlier.txt'

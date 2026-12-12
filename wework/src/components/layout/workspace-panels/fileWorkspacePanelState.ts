@@ -217,8 +217,6 @@ export function createFileWorkspacePanelState(
     publish({ binaryPreview })
   const setPreviewLineTarget = (previewLineTarget: FileWorkspaceState['previewLineTarget']) =>
     publish({ previewLineTarget })
-  const setPreviewLoading = (previewLoading: FileWorkspaceState['previewLoading']) =>
-    publish({ previewLoading })
   const setPreviewTransitionVisible = (
     previewTransitionVisible: FileWorkspaceState['previewTransitionVisible']
   ) => publish({ previewTransitionVisible })
@@ -236,8 +234,44 @@ export function createFileWorkspacePanelState(
     directoryTreeVisible: FileWorkspaceState['directoryTreeVisible']
   ) => publish({ directoryTreeVisible })
   const clearDocument = () => publish({ preview: null, editedContent: '', loadVersion: undefined })
-  const acceptRead = (file: WorkspaceTextFileResponse, loadVersion: number) =>
-    publish({ preview: file, editedContent: file.content, loadVersion })
+  function acceptRead(
+    file: WorkspaceTextFileResponse,
+    loadVersion: number,
+    options?: FileReadOptions
+  ) {
+    const previous = snapshot.preview
+    // Rebinding the same file would reset the viewport and re-publish a stale editor selection.
+    if (
+      options?.preserveView &&
+      file.revision &&
+      previous?.path === file.path &&
+      previous.revision === file.revision &&
+      previous.editable === file.editable &&
+      previous.truncated === file.truncated &&
+      previous.name === file.name &&
+      previous.size === file.size
+    ) {
+      return
+    }
+
+    const previewMode = options?.preserveView
+      ? snapshot.previewMode
+      : isHtmlFile(file.name) && options?.lineStart !== undefined
+        ? 'source'
+        : 'preview'
+    publish({
+      binaryPreview: null,
+      preview: file,
+      editedContent: file.content,
+      loadVersion,
+      // A jump to a line belongs to the open request, not a subsequent reload from disk.
+      previewLineTarget: options?.preserveView ? null : snapshot.previewLineTarget,
+      previewMode,
+      editing:
+        Boolean(file.editable && writeWorkspaceTextFile) &&
+        (!isPreviewableTextFile(file.name) || previewMode === 'source'),
+    })
+  }
   const acceptSave = (
     path: string,
     version: number | undefined,
@@ -284,11 +318,12 @@ export function createFileWorkspacePanelState(
       workspaceSource: stableTarget.workspaceSource ?? null,
     })
     const previousPreviewPath = snapshot.preview?.path ?? null
-    if (previousPreviewPath && previousPreviewPath !== entry.path) {
+    if (previousPreviewPath && (options?.preserveView || previousPreviewPath !== entry.path)) {
       publishSelectedTextSelection(`workspace-editor:${previousPreviewPath}`, null)
       publishSelectedTextSelection(`workspace-preview:${previousPreviewPath}`, null)
     }
-    flushSync(() => setPreviewTransitionVisible(true))
+    // Same-file refresh has its own feedback inside the existing toolbar button.
+    if (!options?.preserveView) flushSync(() => setPreviewTransitionVisible(true))
     publish({
       selectedFilePath: entry.path,
       previewMode: options?.preserveView ? snapshot.previewMode : 'preview',
@@ -332,18 +367,7 @@ export function createFileWorkspacePanelState(
         await preserveElectronE2EFileTransition()
         if (fileRequestSequence !== requestId || !listeners.size) return
         if (deferIfEdited()) return
-        setBinaryPreview(null)
-        acceptRead(file, requestId)
-        const nextPreviewMode = options?.preserveView
-          ? snapshot.previewMode
-          : isHtmlFile(file.name) && options?.lineStart !== undefined
-            ? 'source'
-            : 'preview'
-        setPreviewMode(nextPreviewMode)
-        setEditing(
-          Boolean(file.editable && writeWorkspaceTextFile) &&
-            (!isPreviewableTextFile(file.name) || nextPreviewMode === 'source')
-        )
+        acceptRead(file, requestId, options)
         return
       }
       if (!readWorkspaceFileChunk) {
@@ -444,9 +468,11 @@ export function createFileWorkspacePanelState(
       )
     } finally {
       if (fileRequestSequence === requestId && listeners.size) {
-        setPreviewLoading(false)
-        setPreviewTransitionVisible(false)
-        setPreviewLoadingProgress(null)
+        publish({
+          previewLoading: false,
+          previewTransitionVisible: false,
+          previewLoadingProgress: null,
+        })
         logFilePreviewDiagnostic(traceId, 'preview_loading_clear_queued', { requestId })
         scheduleFilePreviewMainThreadProbe(traceId, 'preview_loading_clear_queued')
       } else {

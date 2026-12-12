@@ -262,14 +262,16 @@ it('opens the correction editor and enables submission for attachment-only guida
     ],
   } satisfies WorkbenchMessage
 
-  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={vi.fn()} />)
+  const onSubmitEdit = vi.fn()
+  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />)
 
   expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
-  expect(
-    container
-      .querySelector('[data-testid="submit-edit-user-message-button"]')
-      ?.hasAttribute('disabled')
-  ).toBe(false)
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  expect(send?.disabled).toBe(false)
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
 it('attributes successful Markdown copies only to assistant output', async () => {

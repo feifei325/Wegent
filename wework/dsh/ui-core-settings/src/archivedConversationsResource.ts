@@ -1,4 +1,5 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createRuntimeWorkRefreshQueue } from '@/features/workbench/workbenchDataRefreshHelpers'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { ArchivedConversationItem } from '@/types/api'
 import { listArchivedLocalHarnessSessions } from '@/lib/local-terminal'
@@ -41,6 +42,8 @@ export function createArchivedConversationsResource(
     listeners.forEach(listener => listener())
   }
   let refreshOnOpen = true
+  let needsHarnessRead = true
+  let runtimeRefresh: ReturnType<typeof createRuntimeWorkRefreshQueue> | undefined
   const readRuntime = async () => {
     const forceRefresh = refreshOnOpen
     refreshOnOpen = false
@@ -64,9 +67,11 @@ export function createArchivedConversationsResource(
       })(),
       (async () => {
         try {
+          if (!needsHarnessRead) return
           const items = await readHarness()
           if (signal.aborted) return
           harnessItems = items
+          needsHarnessRead = false
         } catch (cause) {
           if (signal.aborted) return
           failure = { cause }
@@ -76,6 +81,10 @@ export function createArchivedConversationsResource(
     ])
     return { items: [...runtimeItems, ...harnessItems], failure }
   })
+  const reload = () => {
+    needsHarnessRead = true
+    return query.reload()
+  }
   const publishQuery = () => {
     const current = query.getSnapshot()
     if (current.status === 'loading') {
@@ -92,17 +101,20 @@ export function createArchivedConversationsResource(
     subscribe(listener: () => void) {
       listeners.add(listener)
       if (listeners.size === 1) {
+        runtimeRefresh = createRuntimeWorkRefreshQueue(() => query.reload())
         stopDeleted = subscribeArchivedBulkDeleteDeleted(() => publish({}))
         stopCleanup = subscribeArchivedCleanupError(error => {
           if (!error) return
           for (const key of hidden) if (hasArchivedCleanupFailedKey(key)) hidden.delete(key)
-          void query.reload()
+          void reload()
         })
         stopQuery = query.subscribe(publishQuery)
       }
       return () => {
         listeners.delete(listener)
         if (!listeners.size) {
+          runtimeRefresh?.dispose()
+          runtimeRefresh = undefined
           stopDeleted?.()
           stopDeleted = undefined
           stopCleanup?.()
@@ -112,7 +124,8 @@ export function createArchivedConversationsResource(
         }
       }
     },
-    reload: () => query.reload(),
+    reload,
+    refreshRuntime: () => runtimeRefresh?.refresh(),
     removeItem(item: ArchivedConversationItem) {
       if (!listeners.size) return
       version += 1

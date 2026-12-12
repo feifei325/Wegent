@@ -440,6 +440,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             loading={review.loading}
             diff={review.diff}
             error={review.error}
+            refreshError={review.refreshError}
             reviewTitle={review.reviewTitle}
             defaultFileTreeVisible={review.defaultFileTreeVisible}
             branchName={review.branchName}

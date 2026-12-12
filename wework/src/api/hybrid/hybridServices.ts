@@ -57,7 +57,7 @@ import {
 } from './canonicalCloudTaskPort'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
-  notifyWorkbenchCloudArchivesChanged,
+  notifyWorkbenchArchivesChanged,
   notifyWorkbenchCloudSearchResults,
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
@@ -643,7 +643,7 @@ export function createHybridWorkbenchServices(
       .then(() => cloudServices.runtimeWorkApi!.archiveAllConversations())
       .then(() => {
         invalidateCloudArchiveCache()
-        notifyWorkbenchCloudArchivesChanged()
+        notifyWorkbenchArchivesChanged()
       })
       .catch(error => {
         console.warn('[Wework] Failed to archive cloud conversations in background', error)
@@ -1047,7 +1047,7 @@ export function createHybridWorkbenchServices(
       .then(response => {
         rememberedCloudArchives.set(key, response)
         cloudArchiveFetchedAt.set(key, Date.now())
-        notifyWorkbenchCloudArchivesChanged()
+        notifyWorkbenchArchivesChanged()
       })
       .catch(error => {
         console.warn('[Wework] Failed to refresh cloud archives in background', error)

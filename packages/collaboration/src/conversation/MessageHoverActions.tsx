@@ -114,8 +114,9 @@ export function MessageHoverActions({
   }
 
   const handleCopy = async (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const button = event.currentTarget
     if (event.detail > 0) {
-      event.currentTarget.blur()
+      button.blur()
     }
     const request = ++copyRequest.current
     const generation = copyFeedback.generation
@@ -125,7 +126,10 @@ export function MessageHoverActions({
     } catch {
       status = 'failed'
     }
-    if (visible && request === copyRequest.current) {
+    if (
+      request === copyRequest.current &&
+      (visible || button.ownerDocument.activeElement === button)
+    ) {
       setCopyFeedback(current =>
         current.generation === generation ? { status, generation } : current
       )
@@ -144,7 +148,8 @@ export function MessageHoverActions({
     if (
       event.target !== event.currentTarget ||
       event.propertyName !== 'opacity' ||
-      visible
+      visible ||
+      event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)
     ) {
       return
     }
@@ -152,6 +157,7 @@ export function MessageHoverActions({
     setCopyFeedback(current => ({ status: 'idle', generation: current.generation + 1 }))
   }
 
+  const copyHint = copyStatus === 'idle' ? t('message_actions.copy') : copyLabel
   const copyAction = (
     <span
       data-testid="copy-message-action"
@@ -161,17 +167,12 @@ export function MessageHoverActions({
         type="button"
         data-testid="copy-message-button"
         onClick={event => void handleCopy(event)}
-        title={failed ? copyLabel : t('message_actions.copy')}
-        className={[
-          'flex h-6 w-6 items-center justify-center rounded-md transition-colors',
-          copied
-            ? 'bg-text-primary text-background/70 shadow-sm hover:bg-text-primary/90 hover:text-background/80'
-            : 'text-text-muted hover:bg-muted hover:text-text-secondary',
-        ].join(' ')}
+        showTooltip={false}
+        className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
         aria-label={copyLabel}
       >
         {copied ? (
-          <Check data-testid="copy-message-success-icon" className="h-4 w-4" strokeWidth={2.2} />
+          <Check data-testid="copy-message-success-icon" className="h-3.5 w-3.5" />
         ) : failed ? (
           <CircleAlert
             data-testid="copy-message-failure-icon"
@@ -183,9 +184,9 @@ export function MessageHoverActions({
       </ControlButton>
       <span
         data-testid="copy-message-label"
-        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/copy:opacity-100"
+        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity motion-reduce:transition-none group-hover/copy:opacity-100 group-focus-within/copy:opacity-100"
       >
-        {failed ? copyLabel : t('message_actions.copy')}
+        {copyHint}
       </span>
       <span role="status" className="sr-only">
         {copyStatus === 'idle' ? '' : copyLabel}
@@ -210,7 +211,7 @@ export function MessageHoverActions({
           }
           onEdit()
         }}
-        title={editLabel}
+        showTooltip={false}
         className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
         aria-label={message.runtimeGuidance ? editLabel : t('message_actions.edit_message')}
       >
@@ -218,7 +219,7 @@ export function MessageHoverActions({
       </ControlButton>
       <span
         data-testid="edit-message-label"
-        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/edit:opacity-100"
+        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity motion-reduce:transition-none group-hover/edit:opacity-100 group-focus-within/edit:opacity-100"
       >
         {editLabel}
       </span>
@@ -244,13 +245,13 @@ export function MessageHoverActions({
           })()
         }}
         disabled={forking}
-        title={t('continue_in_new_task')}
+        showTooltip={false}
         aria-label={t('continue_in_new_task')}
         className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary disabled:pointer-events-none disabled:opacity-50"
       >
         <ForkTurnIcon />
       </ControlButton>
-      <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/fork:opacity-100">
+      <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity motion-reduce:transition-none group-hover/fork:opacity-100 group-focus-within/fork:opacity-100">
         {t('continue_in_new_task')}
       </span>
     </span>
@@ -270,7 +271,7 @@ export function MessageHoverActions({
       data-testid="message-hover-actions"
       onTransitionEnd={handleActionsTransitionEnd}
       className={[
-        'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150',
+        'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100',
         visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
         align === 'right' ? 'justify-end' : 'justify-start',
       ].join(' ')}

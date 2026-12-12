@@ -34,6 +34,7 @@ import { SELECTED_TEXT_DRAG_TYPE } from '@/lib/selected-text-drag'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
 import { installDshUiTestContributions } from '@/test/setup.dom'
 import { setComposerValue } from '@/test/composer'
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import type { Attachment, RuntimeGoal, UnifiedModel } from '@/types/api'
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -58,6 +59,9 @@ vi.mock('@/hooks/useTranslation', () => ({
           },
       interpolation?: { model?: string }
     ) => {
+      if (key === 'workbench.composer_set_supervisor')
+        return zhCommon.workbench.composer_set_supervisor
+      if (key === 'workbench.supervisor_enable') return zhCommon.workbench.supervisor_enable
       if (typeof options === 'string') {
         return interpolation?.model ? options.replace('{{model}}', interpolation.model) : options
       }
@@ -2553,6 +2557,7 @@ describe('ChatInput', () => {
         variant="desktop"
         projectChat={projectChatControls({ setSelectedModelOption })}
         onSetGoal={onSetGoal}
+        onConfigureSupervisor={vi.fn()}
       />
     )
 
@@ -2560,8 +2565,18 @@ describe('ChatInput', () => {
 
     const menu = within(screen.getByTestId('add-context-menu'))
     expect(menu.getByText('添加照片和文件')).toBeInTheDocument()
+    expect(menu.getByTestId('draw-attachment-button')).toHaveTextContent('绘制草图')
     expect(menu.getByText('计划模式')).toBeInTheDocument()
-    expect(menu.getByText('目标')).toBeInTheDocument()
+    expect(menu.getByTestId('set-plan-mode-button')).toHaveTextContent('/plan')
+    expect(menu.getByTestId('set-plan-mode-button')).toHaveTextContent('开启计划模式')
+    expect(menu.getByText('设置目标')).toBeInTheDocument()
+    expect(menu.getByTestId('set-goal-button')).toHaveTextContent('/goal')
+    expect(menu.getByTestId('goal-mode-description')).toHaveTextContent(
+      '设置 WeWork 将持续努力实现的目标'
+    )
+    expect(menu.getByTestId('task-supervisor-toggle-button')).toHaveTextContent(
+      '让另一个 AI 定时检查并纠正任务'
+    )
     expect(screen.getByTestId('attachment-file-input')).toBeInTheDocument()
 
     await userEvent.click(menu.getByTestId('set-plan-mode-button'))

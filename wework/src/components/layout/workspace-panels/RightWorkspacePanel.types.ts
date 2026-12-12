@@ -91,6 +91,7 @@ export interface RightWorkspaceReviewState {
   loading: boolean
   diff: string
   error?: string
+  refreshError?: string
   reviewTitle?: string
   defaultFileTreeVisible?: boolean
   branchName?: string
@@ -178,7 +179,7 @@ export interface RightWorkspacePanelProps {
   onSelectTab: (tab: RightWorkspacePanelTab) => void
   onCloseTab: (tab: RightWorkspacePanelTab) => void
   onHarnessSessionExit?: (sessionId: string) => void
-  onRefreshReview?: () => void
+  onRefreshReview?: () => Promise<void>
   onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
   onOpenReviewSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyReviewPatch?: (action: GitPatchAction, patch: string) => Promise<void>

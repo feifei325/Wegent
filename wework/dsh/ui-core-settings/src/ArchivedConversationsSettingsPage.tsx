@@ -1,7 +1,7 @@
 import { createLocalAppServices } from '@/api/local/localServices'
 import { deleteReplyPredictions } from '../../ui-reply-predictions/src/replyPredictionService'
 import { unmarkRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCache'
-import { WORKBENCH_CLOUD_ARCHIVES_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
+import { WORKBENCH_ARCHIVES_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import type { RefreshWorkLists } from '@/features/workbench/workbenchContextTypes'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -336,7 +336,7 @@ function ArchivedConversationsSettingsContent({
   const [lastUnarchived, setLastUnarchived] = useState<ArchivedConversationItem | null>(null)
   const operation = useRef(false)
   const loadArchivedConversations = resource.reload
-  useDOMEvent('window', WORKBENCH_CLOUD_ARCHIVES_CHANGED_EVENT, () => void resource.reload())
+  useDOMEvent('window', WORKBENCH_ARCHIVES_CHANGED_EVENT, () => void resource.refreshRuntime())
 
   const filteredItemsBeforeProject = useMemo(() => {
     return items.filter(item => {

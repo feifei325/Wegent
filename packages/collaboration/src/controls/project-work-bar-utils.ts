@@ -74,6 +74,16 @@ export function getProjectMenuDeviceLabel(
   )
 }
 
+export function getProjectMenuDeviceName(
+  device: DeviceInfo | undefined,
+  workspace: RuntimeDeviceWorkspace | null,
+  localLabel?: string
+): string | null {
+  if (!localLabel) return null
+  if (isLocalProjectWorkspaceDevice(device)) return localLabel
+  return getDisplayableNetworkHost(device?.name) ?? getDisplayableNetworkHost(workspace?.deviceName)
+}
+
 export function getProjectMenuFitHeight(projectCount: number, hasCreateProjectOption: boolean) {
   const visibleProjectCount = Math.min(projectCount, PROJECT_MENU_VISIBLE_PROJECT_ROWS)
   const projectListHeight =
