@@ -7,6 +7,7 @@ import {
 } from './conversationScrollGeometry'
 import {
   getConversationDiagnosticContext,
+  isConversationDiagnosticsEnabled,
   recordConversationScrollDiagnostic as recordScrollDiagnostic,
 } from './conversationDiagnostics'
 import { startConversationFrameProbe, stopConversationFrameProbe } from './conversationFrameProbe'
@@ -50,6 +51,7 @@ export function createReaderViewportAnchor(
     state.selfScrollOffset = 0
     state.anchor = anchor
     startConversationFrameProbe(scroller, readProbeState)
+    return anchor
   }
 
   // With overflow-anchor:none, Chromium preserves scrollTop across content and viewport resizing.
@@ -95,8 +97,7 @@ export function createReaderViewportAnchor(
       })
       // Nothing on screen from the last sample can be measured, so this layout change cannot be
       // attributed. Re-sample instead of guessing.
-      captureUserViewportAnchor()
-      return
+      return captureUserViewportAnchor()
     }
     anchor.element = anchorElement
     const anchorRect =
@@ -107,37 +108,37 @@ export function createReaderViewportAnchor(
 
     const anchorOffset = anchorRect.top - scroller.getBoundingClientRect().top
     const previousAnchorOffset = anchor.offsetFromScrollerTop
-    const readerScrollTop = readReaderScrollOffsetSinceAnchor(
-      scroller,
-      getMaximumScrollOffset(scroller)
-    )
+    const maximumOffset = getMaximumScrollOffset(scroller)
+    const readerScrollTop = readReaderScrollOffsetSinceAnchor(scroller, maximumOffset)
     const correction = anchorOffset - previousAnchorOffset + readerScrollTop
     // Fold reader movement into the same semantic anchor before recording our correction.
     // Otherwise a sample at the range boundary can make our own write appear out of range,
     // discard it on the next measurement, and apply the same layout correction twice.
     anchor.scrollTopPx += readerScrollTop
     anchor.offsetFromScrollerTop -= readerScrollTop
-    const layout = `${Math.round(getMaximumScrollOffset(scroller))}:${scroller.clientWidth}:${scroller.clientHeight}`
+    const layout = `${Math.round(maximumOffset)}:${scroller.clientWidth}:${scroller.clientHeight}`
     // A layout this rule has not measured yet counts as still moving: the first frame of a re-layout is
     // exactly the one that used to hand the reader a position taken in the middle of it.
     const layoutChanged = state.lastMeasuredLayout !== layout
     state.lastMeasuredLayout = layout
     if (Math.abs(correction) < 1) {
-      recordScrollDiagnostic('anchor-correction', scroller, {
-        ...getConversationDiagnosticContext(anchorElement),
-        anchorOffset,
-        previousAnchorOffset,
-        readerScrollTop,
-        correction,
-        appliedCorrection: 0,
-        layoutChanged,
-      })
+      if (isConversationDiagnosticsEnabled())
+        recordScrollDiagnostic('anchor-correction', scroller, {
+          ...getConversationDiagnosticContext(anchorElement),
+          anchorOffset,
+          previousAnchorOffset,
+          readerScrollTop,
+          correction,
+          appliedCorrection: 0,
+          layoutChanged,
+        })
       // Pure reader motion establishes a new reading position even on the
       // first measured frame. During reflow alone keep the existing anchor
       // until the layout settles.
-      if (readerScrollTop !== 0 || !layoutChanged) {
-        captureUserViewportAnchor()
-      }
+      if (readerScrollTop !== 0) return captureUserViewportAnchor()
+      // Wheel input precedes native scrolling. Until the viewport moves,
+      // the verified text position is still the reader's chosen anchor.
+      if (!layoutChanged) return anchor
       return
     }
     const previousScrollTop = scroller.scrollTop
@@ -171,7 +172,7 @@ export function createReaderViewportAnchor(
     if (Math.abs(appliedScrollTop - correction) < 1 && !layoutChanged) {
       // The reader is settled again where this sample was taken, so the next layout change has to
       // measure from here rather than from a baseline that already includes this correction.
-      captureUserViewportAnchor()
+      return captureUserViewportAnchor()
     }
   }
 

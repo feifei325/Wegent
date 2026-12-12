@@ -313,15 +313,19 @@ export function completeRuntimeConversationHydration(
   ])
   if (superseded.size > 0) supersededTurnIdsByConversation.set(key, superseded)
 
+  let prepended: RuntimeConversationTurn[] | undefined
   const turns = hydrateRuntimeConversationTurns(
     turnsByConversation.get(key) ?? [],
     snapshotTurns,
     hydration.bufferedActions,
     !changedThread,
-    [...superseded]
+    [...superseded],
+    changed => {
+      prepended = changed
+    }
   )
   hydrationByConversation.delete(key)
-  cacheRuntimeConversationTurns(key, turns)
+  cacheRuntimeConversationTurns(key, turns, prepended)
   if (loadedRanges.length > 0 && turnsByConversation.has(key))
     loadedTranscriptRangesByConversation.set(
       key,

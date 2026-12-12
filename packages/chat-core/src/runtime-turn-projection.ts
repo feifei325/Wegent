@@ -32,6 +32,28 @@ interface FlatTurnProjection {
 const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 
+interface PrependedProjection {
+  prefix: RuntimeConversationTurn[]
+  previous: WorkbenchMessage[]
+  replaced: number
+}
+
+// Keep only the immediately preceding flat view while a page is being
+// hydrated. Hierarchical blocks can change ownership across turns.
+const flatViews = new WeakMap<RuntimeConversationTurn[], WorkbenchMessage[] | PrependedProjection>()
+
+export function retainProjectionForPrepend(
+  before: RuntimeConversationTurn[],
+  after: RuntimeConversationTurn[],
+  prefix: RuntimeConversationTurn[]
+) {
+  const previous = flatViews.get(before)
+  const first = flatTurnProjections.get(before[0])
+  if (Array.isArray(previous) && first) {
+    flatViews.set(after, { prefix, previous, replaced: first.messages.length })
+  }
+}
+
 const tailRevisionKeys = new WeakMap<RuntimeConversationTurn, object>();
 
 export function runtimeTurnTailRevisionKey(turn: RuntimeConversationTurn): object {
@@ -111,9 +133,12 @@ export function projectRuntimeConversationTurn(
 export function projectRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
 ): WorkbenchMessage[] {
+  const retained = flatViews.get(turns)
+  if (Array.isArray(retained)) return retained
+  const changed = retained?.prefix ?? turns
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
-  const hierarchy = turns.some(
+  const hierarchy = changed.some(
     (turn) =>
       !flatTurnProjections.has(turn) &&
       !precedingTailProjections.has(turn) &&
@@ -125,7 +150,7 @@ export function projectRuntimeConversationTurns(
   )
     ? resolveBlockHierarchy(turns)
     : undefined;
-  return turns.flatMap((turn) => {
+  const projected = (hierarchy ? turns : changed).flatMap(turn => {
     const cached = flatTurnProjections.get(turn);
     if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
     const preceding = precedingTailProjections.get(turn);
@@ -147,6 +172,15 @@ export function projectRuntimeConversationTurns(
       flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
   });
+  if (hierarchy) {
+    if (retained) flatViews.delete(turns)
+    return projected
+  }
+  const messages = retained
+    ? projected.concat(retained.previous.slice(retained.replaced))
+    : projected
+  if (turns.length > 1 && turns[0].position !== undefined) flatViews.set(turns, messages)
+  return messages
 }
 
 function resolveBlockHierarchy(turns: RuntimeConversationTurn[]) {

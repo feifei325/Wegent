@@ -133,6 +133,7 @@ export interface MessageListProps {
   virtualAnchorToEnd?: boolean
   virtualizerRef?: RefObject<ConversationVirtualizer | null>
   onVirtualScrollAdjustment?: (delta: number) => void
+  hasReaderAnchor?: () => boolean
   onNativeScrollRange?: () => void
   timelineItem?: { createdAt: string; content: ReactNode }
   renderGapAfterMessage?: (
@@ -208,6 +209,7 @@ export const MessageList = memo(function MessageList({
   virtualScrollAdjustmentEnabled = true,
   virtualizerRef,
   onVirtualScrollAdjustment,
+  hasReaderAnchor,
   onNativeScrollRange,
   timelineItem,
   renderGapAfterMessage,
@@ -380,20 +382,26 @@ export const MessageList = memo(function MessageList({
     () => findLastIndex(visibleMessages, message => message.status === 'streaming'),
     [visibleMessages]
   )
-  const sizingKey = (message: WorkbenchMessage) =>
-    message.status === 'streaming' ? undefined : measurementLayout.messages.get(message.id)
+  const sizingKey = useCallback(
+    (message: WorkbenchMessage) =>
+      message.status === 'streaming' ? undefined : measurementSignatures.get(message.id),
+    [measurementSignatures]
+  )
   const readRows = () =>
     visibleMessages.map(message => ({
       id: message.id,
       size: sizingKey(message),
     }))
   const [previousRows, setRows] = useState(readRows)
-  const rowsChanged =
-    previousRows.length !== visibleMessages.length ||
-    visibleMessages.some(
-      (message, index) =>
-        message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
-    )
+  const rowsChanged = useMemo(
+    () =>
+      previousRows.length !== visibleMessages.length ||
+      visibleMessages.some(
+        (message, index) =>
+          message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
+      ),
+    [previousRows, sizingKey, visibleMessages]
+  )
   const geometryRows = rowsChanged ? readRows() : previousRows
   if (rowsChanged) setRows(geometryRows)
   // TanStack rebuilds its geometry when the key reader changes. Streamed text
@@ -467,7 +475,8 @@ export const MessageList = memo(function MessageList({
   const { measureRow, measureRows } = useMessageRowMeasurements(
     listRef,
     messageVirtualizer,
-    virtualLayoutReady
+    virtualLayoutReady,
+    hasReaderAnchor
   )
   const markdownWindowingState = useMemo(() => {
     const scope = createMarkdownWindowingScope(

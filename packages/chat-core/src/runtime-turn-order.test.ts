@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeConversationTurn } from "./runtime-conversation";
-import { mergeRuntimeConversationTurns } from "./runtime-conversation-turns";
+import {
+  hydrateRuntimeConversationTurns,
+  mergeRuntimeConversationTurns,
+  projectRuntimeConversationTurns,
+} from './runtime-conversation-turns'
 
 const older: RuntimeConversationTurn = {
   id: "older",
@@ -53,6 +57,26 @@ describe("latest-page reconciliation with itemless historical turns", () => {
 });
 
 describe("native positions mixed with streamed turns", () => {
+  it('joins a split boundary and reconciles an older alias of an already retained reply', () => {
+    const reply = (id: string, position: number, itemId = id): RuntimeConversationTurn => ({
+      id,
+      position,
+      status: 'done',
+      items: [{ type: 'assistant_text', id: itemId, position, content: itemId }],
+    })
+    const current = [reply('middle', 22), reply('latest', 30)]
+    const messages = projectRuntimeConversationTurns(current)
+    const page = hydrateRuntimeConversationTurns(
+      current,
+      [reply('older', 10), reply('middle', 20, 'earlier')],
+      []
+    )
+    expect(page[1].items.map(item => item.id)).toEqual(['earlier', 'middle'])
+    expect(projectRuntimeConversationTurns(page).at(-1)).toBe(messages.at(-1))
+    const result = hydrateRuntimeConversationTurns(page, [reply('canonical', 5, 'latest')], [])
+    expect(result.map(turn => turn.id)).toEqual(['canonical', 'older', 'middle'])
+  })
+
   const streamed = (id: string): RuntimeConversationTurn => ({
     id,
     status: "streaming",

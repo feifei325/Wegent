@@ -38,7 +38,7 @@ import {
   mergeProcessingBlockUpdate,
   replaceAt,
 } from "./runtime-turn-updates";
-import { retainProjectionForTailItem } from "./runtime-turn-projection";
+import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
 export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 
@@ -51,9 +51,97 @@ export function hydrateRuntimeConversationTurns(
   actions: RuntimePaneMessageAction[],
   actionsAlreadyApplied = false,
   supersededTurnIds: readonly string[] = [],
+  onPrepend?: (changed: RuntimeConversationTurn[]) => void
+): RuntimeConversationTurn[] {
+  if (snapshot.length && actions.length === 0 && supersededTurnIds.length === 0) {
+    const tail = independentHistoryTail(local, snapshot)
+    if (tail) {
+      // The page may end inside the first loaded turn. Use the same
+      // reconciliation for that boundary, including native item ordering.
+      const prefix = reconcileTurns([local[0]], snapshot, [], true, [])
+      const next = prefix.slice(0, -1).concat(local)
+      next[prefix.length - 1] = prefix[prefix.length - 1]
+      // An immutable branch retained by another viewer must never observe
+      // identities added by a later page. Transfer the index to one owner.
+      historyTailIds.delete(local)
+      if (indexHistoryTail(prefix, tail)) historyTailIds.set(next, tail)
+      retainProjectionForPrepend(local, next, prefix)
+      onPrepend?.(prefix)
+      return next
+    }
+  }
+  return reconcileTurns(local, snapshot, actions, actionsAlreadyApplied, supersededTurnIds)
+}
+
+// Native positions establish order, but a shared client or assistant identity
+// can still alias a differently named turn. Index only the untouched suffix.
+const historyTailIds = new WeakMap<RuntimeConversationTurn[], Set<string>>()
+
+function indexHistoryTail(turns: RuntimeConversationTurn[], ids: Set<string>) {
+  let previous = turns[0]?.position
+  if (previous === undefined || !Number.isSafeInteger(previous)) return false
+  for (let i = 1; i < turns.length; i++) {
+    const turn = turns[i]
+    const position = turn.position
+    if (
+      !turn.id ||
+      position === undefined ||
+      !Number.isSafeInteger(position) ||
+      position <= previous ||
+      ids.has(turn.id)
+    )
+      return false
+    previous = position
+    ids.add(turn.id)
+    for (const id of runtimeConversationTurnClientUserMessageIds(turn)) ids.add(id)
+    for (const id of runtimeConversationTurnAssistantItemIds(turn)) ids.add(id)
+  }
+  return true
+}
+
+function independentHistoryTail(
+  local: RuntimeConversationTurn[],
+  snapshot: RuntimeConversationTurn[]
+): Set<string> | undefined {
+  const first = local[0]
+  if (local.length < 2 || !first.id || first.position === undefined) return
+  // A live or optimistic tail often has no native position yet. Avoid a
+  // deep identity scan before falling back to the ordered live merge.
+  const last = local[local.length - 1]
+  if (!last.id || !Number.isSafeInteger(last.position)) return
+  for (const turn of snapshot) {
+    if (
+      !turn.id ||
+      turn.position === undefined ||
+      !Number.isSafeInteger(turn.position) ||
+      turn.position > first.position ||
+      (turn.position === first.position && turn.id !== first.id)
+    )
+      return
+  }
+  const ids = historyTailIds.get(local) ?? new Set<string>()
+  if (!ids.size && !indexHistoryTail(local, ids)) return
+  if (ids.has(first.id)) return
+  for (const turn of snapshot) {
+    if (
+      (turn.id && ids.has(turn.id)) ||
+      runtimeConversationTurnClientUserMessageIds(turn).some(id => ids.has(id)) ||
+      runtimeConversationTurnAssistantItemIds(turn).some(id => ids.has(id))
+    )
+      return
+  }
+  return ids
+}
+
+function reconcileTurns(
+  local: RuntimeConversationTurn[],
+  snapshot: RuntimeConversationTurn[],
+  actions: RuntimePaneMessageAction[],
+  actionsAlreadyApplied: boolean,
+  supersededTurnIds: readonly string[]
 ): RuntimeConversationTurn[] {
   const superseded = new Set(supersededTurnIds);
-  local = local.filter((turn) => !turn.id || !superseded.has(turn.id));
+  if (superseded.size) local = local.filter(turn => !turn.id || !superseded.has(turn.id))
   const discardedItemsByTurn = new Map<string, Set<string>>();
   for (const action of actions) {
     if (action.type !== "assistant_items_discarded") continue;

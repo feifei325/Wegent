@@ -250,10 +250,15 @@ export function getTextOffsetRect(
   return null
 }
 
-export function createScrollSnapshot(scroller: HTMLElement): ConversationScrollSnapshot {
+export function createScrollSnapshot(
+  scroller: HTMLElement,
+  sampledAnchor?: UserViewportAnchor
+): ConversationScrollSnapshot {
   const distanceFromBottomPx = getDistanceFromBottom(scroller)
   const pinnedToBottom = distanceFromBottomPx <= SCROLLED_TO_BOTTOM_THRESHOLD
-  const sample = pinnedToBottom ? null : createUserViewportAnchor(scroller, scroller)
+  const sample = pinnedToBottom
+    ? null
+    : (sampledAnchor ?? createUserViewportAnchor(scroller, scroller))
   const anchor = sample ? snapshotViewportAnchor(sample) : undefined
   return {
     distanceFromBottomPx,
@@ -285,9 +290,7 @@ export function restoreConversationAnchor(
   // Estimated row heights can put the saved chunk outside the viewport on reopen.
   // Bring its placeholder into view so windowing can materialize the real text.
   const placeholder =
-    !root &&
-    anchor.chunkIndex !== null &&
-    scope?.matches('[data-markdown-window-placeholder]')
+    !root && anchor.chunkIndex !== null && scope?.matches('[data-markdown-window-placeholder]')
   const rect = root
     ? anchor.textOffset === null
       ? root.getBoundingClientRect()
